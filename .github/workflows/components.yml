@@ -15,11 +15,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [event_journal, device_time]
+        component: [event_journal, device_time, device_network, device_auth, device_ota]
         build_type: [Debug, Release]
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # Версия 6
+      - name: Install OpenSSL development files
+        if: matrix.component == 'device_auth'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
       - name: Configure
         run: cmake -S "components/${{ matrix.component }}" -B build -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}"
       - name: Build

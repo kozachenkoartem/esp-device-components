@@ -1,0 +1,5 @@
+menu "Device network example"
+config DEVICE_NETWORK_EXAMPLE_AP_PASSWORD
+    string "AP password (8-63 printable ASCII characters)"
+    default ""
+endmenu

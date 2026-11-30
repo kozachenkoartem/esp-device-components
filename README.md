@@ -7,6 +7,12 @@ Reusable ESP-IDF components for device management, networking, OTA updates, and 
   bounded publishing and subscription, and common event identifiers.
 - [`device_time`](components/device_time/README.md) — monotonic and UTC time
   tracking with an ESP-IDF SNTP adapter.
+- [`device_network`](components/device_network/README.md) — Wi-Fi station and
+  protected provisioning access point with a project-provided settings adapter.
+- [`device_auth`](components/device_auth/README.md) — administrator sessions,
+  password verification, CSRF tokens and secure random generation.
+- [`device_ota`](components/device_ota/README.md) — update transactions,
+  recovery journal and ESP-IDF OTA target and boot guard.
 
 ## ESP-IDF integration
 

@@ -1,0 +1,5 @@
+menu "Device authentication example"
+config DEVICE_AUTH_EXAMPLE_BOOTSTRAP_PASSWORD
+    string "Initial administrator password"
+    default ""
+endmenu
