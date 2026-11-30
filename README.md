@@ -15,3 +15,9 @@ including ESP-IDF's `project.cmake`. Add the required components to the
 application's component dependencies. `event_journal` also needs an
 implementation of `event_journal::Storage`. Each component's standalone host
 tests are documented in its README.
+
+## Continuous integration
+
+GitHub Actions builds and tests each component independently in Debug and
+Release configurations. When adding a component with standalone host tests, add
+it to the matrix in `.github/workflows/components.yml`.

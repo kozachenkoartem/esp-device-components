@@ -1,0 +1,28 @@
+name: Component tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.component }} (${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [event_journal, device_time]
+        build_type: [Debug, Release]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # Версия 6
+      - name: Configure
+        run: cmake -S "components/${{ matrix.component }}" -B build -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
