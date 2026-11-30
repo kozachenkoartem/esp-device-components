@@ -13,6 +13,7 @@ namespace {
 void require(bool value) { if (!value) std::abort(); }
 std::atomic<int> calls{0};
 std::atomic<int64_t> fake_elapsed_us{500000};
+std::atomic<int64_t> fake_utc_ms{1800000000000};
 std::string mode;
 void (*callback)(timeval*) = nullptr;
 const char* server_pointer = nullptr;
@@ -20,6 +21,11 @@ std::mutex gate_mutex;
 std::condition_variable gate;
 bool entered = false;
 bool release_init = false;
+bool clock_entered = false;
+bool init_returning = false;
+bool release_clock = false;
+thread_local bool in_blocking_callback = false;
+std::thread callback_thread;
 
 void fire()
 {
@@ -28,7 +34,24 @@ void fire()
 }
 }
 
-int64_t esp_timer_get_time() { return fake_elapsed_us.load(); }
+extern "C" int __wrap_gettimeofday(timeval* value, void*) noexcept
+{
+    const auto now = fake_utc_ms.load();
+    value->tv_sec = now / 1000;
+    value->tv_usec = (now % 1000) * 1000;
+    return 0;
+}
+
+int64_t esp_timer_get_time()
+{
+    if (in_blocking_callback) {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        clock_entered = true;
+        gate.notify_all();
+        gate.wait(lock, [] { return release_clock; });
+    }
+    return fake_elapsed_us.load();
+}
 bool esp_sntp_enabled() { return mode == "foreign_low"; }
 
 esp_err_t esp_netif_sntp_init(const esp_sntp_config_t* config)
@@ -41,6 +64,14 @@ esp_err_t esp_netif_sntp_init(const esp_sntp_config_t* config)
     callback = config->sync_cb;
     if (mode == "inline" || mode == "retry") fire();
     if (mode == "threaded") { std::thread worker(fire); worker.join(); }
+    if (mode == "threaded_failure") {
+        callback_thread = std::thread([] { in_blocking_callback = true; fire(); });
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        gate.wait(lock, [] { return clock_entered; });
+        init_returning = true;
+        gate.notify_all();
+        return ESP_FAIL;
+    }
     if (mode == "concurrent") {
         std::unique_lock<std::mutex> lock(gate_mutex);
         entered = true;
@@ -67,6 +98,22 @@ int main(int argc, char** argv)
     if (mode == "foreign_low") {
         require(!service.start("pool.ntp.org"));
         require(calls == 0 && !service.available() && !callback);
+        return 0;
+    }
+    if (mode == "threaded_failure") {
+        bool started = true;
+        std::thread starter([&] { started = service.start("old.example"); });
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            gate.wait(lock, [] { return clock_entered && init_returning; });
+            release_clock = true;
+        }
+        gate.notify_all();
+        starter.join();
+        callback_thread.join();
+        require(!started && !service.available() && !service.snapshot().timestamp_ms);
+        mode = "inline";
+        require(service.start("new.example") && service.snapshot().timestamp_ms == fake_utc_ms.load());
         return 0;
     }
     if (mode == "foreign") {
@@ -108,10 +155,11 @@ int main(int argc, char** argv)
     require(service.start(name));
     name[0] = 'X';
     require(std::strcmp(server_pointer, "clock.example") == 0);
-    require(service.available() && service.snapshot().timestamp_ms.has_value());
+    require(service.available() && service.snapshot().timestamp_ms == 1800000000000LL);
     require(service.snapshot().last_sync_age_ms == 0);
     fake_elapsed_us = 2500000;
-    require(service.snapshot().last_sync_age_ms == 2000);
+    fake_utc_ms = 1700000000000LL;
+    require(service.snapshot().last_sync_age_ms == 2000 && service.snapshot().timestamp_ms == 1700000000000LL);
     require(service.start("clock.example") && calls == 1);
     require(!service.start("different.example") && calls == 1);
 }
