@@ -1,0 +1,219 @@
+#include "device_auth/crypto.hpp"
+#include "device_auth/kv_storage.hpp"
+#include "device_auth/service.hpp"
+#include "device_network/owner.hpp"
+#include "device_network/persistent_settings.hpp"
+#include "device_ota/boot_guard_esp.hpp"
+#include "device_ota/kv_audit.hpp"
+#include "device_ota/kv_storage.hpp"
+#include "device_ota/recovery.hpp"
+#include "device_ota/target_esp.hpp"
+#include "device_storage/nvs.hpp"
+#include "device_tls/identity_esp.hpp"
+#include "device_web/default_page.hpp"
+#include "device_web/json.hpp"
+#include "device_web/management.hpp"
+#include "device_web/restart_esp.hpp"
+#include "esp_https_server.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+
+#include <memory>
+#include <new>
+
+namespace {
+constexpr char kLogTag[] = "managed_device";
+constexpr char kNamespace[] = "dev_example";
+constexpr uint32_t kStorageReady = 1U << 0;
+constexpr uint32_t kAuthReady = 1U << 1;
+constexpr uint32_t kNetworkReady = 1U << 2;
+constexpr uint32_t kWebReady = 1U << 3;
+constexpr uint32_t kRequired = kStorageReady | kAuthReady | kNetworkReady | kWebReady;
+constexpr uint64_t kBootDeadlineMs = 60000;
+constexpr uint64_t kRecoveryPeriodMs = 5000;
+constexpr TickType_t kPollPeriod = pdMS_TO_TICKS(10);
+constexpr uint32_t kRestartStack = 4096;
+constexpr UBaseType_t kRestartPriority = 4;
+constexpr device_ota::JournalPolicy kOtaPolicy{0x1d0000, 0x10, 0x11};
+constexpr device_web::OtaUploadConfig kUploadConfig{kOtaPolicy.maximum_image_size, 4096, 1024, 300000, 10000};
+
+bool prepare_restart(void*) { return true; }
+device_web::RestartPolicy restart_policy{prepare_restart, nullptr, 30000, 1000, 500};
+device_ota::EspBootGuard boot_guard(kRequired, kBootDeadlineMs, prepare_restart, nullptr);
+
+class RequestOta final : public device_web::OtaPort {
+public:
+    RequestOta(device_network::NetworkOwner& network, device_ota::Journal& journal, device_ota::TargetAudit& audit)
+        : network_(network), target_(journal, audit) {}
+    bool pending_verification() override { return boot_guard.pending(); }
+    bool acquire_hold() override { token_ = network_.begin_hold(); return token_ != 0; }
+    void release_hold() override { if (token_) network_.end_hold(token_); }
+    device_ota::OtaTarget& ota_target() override { return target_; }
+    uint64_t now_ms() override { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+    void inhibit(bool) override {}
+    bool start_restart() override {
+        return xTaskCreate(device_web::restart_task, "ota_restart", kRestartStack, &restart_policy, kRestartPriority, &task_) == pdPASS;
+    }
+    void cancel_restart() override { notify(device_web::RestartCommand::Cancel); }
+    void finalized() override { notify(device_web::RestartCommand::Finalized); }
+    void response_finished() override { notify(device_web::RestartCommand::ResponseSent); }
+private:
+    void notify(device_web::RestartCommand command) { xTaskNotify(task_, static_cast<uint32_t>(command), eSetValueWithOverwrite); }
+    device_network::NetworkOwner& network_;
+    device_ota::EspOtaTarget target_;
+    uint32_t token_ = 0;
+    TaskHandle_t task_ = nullptr;
+};
+
+class Application final : public device_web::NetworkPort, public device_web::ManagementPort {
+public:
+    Application(device_network::NetworkOwner& network, device_ota::Journal& journal, device_ota::KvAudit& audit)
+        : network_(network), journal_(journal), audit_(audit) {}
+    std::string maintenance_json() override { return "{\"enabled\":false}"; }
+    bool maintenance_allowed(httpd_req_t*) override { return false; }
+    uint32_t reserve(device_network::NetworkOperation operation, const device_network::WifiCredentials& credentials,
+                     const std::string& password) override { return network_.reserve(operation, credentials, password); }
+    void finish_response(uint32_t id, bool sent) override { network_.finish_response(id, sent); }
+    void report(bool) override {}
+    std::string status_json() override {
+        const auto snapshot = network_.snapshot();
+        const auto& status = snapshot.status;
+        return "{\"state\":" + device_web::json_quote(status.state) + ",\"message\":" + device_web::json_quote(status.message) +
+            ",\"sta_ip\":" + device_web::json_quote(status.sta_ip) + ",\"ssid\":" + device_web::json_quote(status.ssid) +
+            ",\"hostname\":" + device_web::json_quote(snapshot.hostname) + ",\"ap_ip\":" + device_web::json_quote(device_network::NetworkOwner::kApAddress) +
+            ",\"ap_ssid\":" + device_web::json_quote(snapshot.ap_ssid) + ",\"ap_active\":" + (status.ap_active ? "true" : "false") +
+            ",\"network_command\":{\"id\":" + std::to_string(snapshot.command_id) + ",\"result\":" + device_web::json_quote(snapshot.command_result) + "}}";
+    }
+    std::string ota_status_json() override {
+        device_ota::JournalEntry entry;
+        const auto result = journal_.load(&entry);
+        const auto* running = esp_ota_get_running_partition();
+        const auto* selected = esp_ota_get_boot_partition();
+        esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+        const bool valid = running && esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_VALID;
+        const char* status = result == device_ota::StorageResult::NotFound ? "idle" : result == device_ota::StorageResult::Ok ? "reconciling" : "unavailable";
+        device_ota::AuditSnapshot event;
+        const auto audit_status = audit_.snapshot(&event);
+        const std::string audit = audit_status == device_storage::Result::Ok ?
+            "{\"attempt_id\":" + device_web::json_quote(std::to_string(event.attempt_id)) +
+            ",\"prepared\":" + (event.prepared ? "true" : "false") +
+            ",\"failed\":" + (event.failed ? "true" : "false") +
+            ",\"confirmed\":" + (event.confirmed ? "true" : "false") +
+            ",\"recovery_unconfirmed\":" + (event.recovery_unconfirmed ? "true}" : "false}") : "null";
+        return "{\"status\":" + device_web::json_quote(status) + ",\"running\":" + device_web::json_quote(running ? running->label : "unknown") +
+            ",\"selected\":" + device_web::json_quote(selected ? selected->label : "unknown") + ",\"baseline_ready\":" +
+            (valid ? "true" : "false") + ",\"can_confirm_baseline\":" + (boot_guard.baseline_ready() ? "true" : "false") +
+            ",\"pending_verification\":" + (boot_guard.pending() ? "true" : "false") + ",\"audit\":" + audit + "}";
+    }
+    bool confirm_baseline() override {
+        if (!boot_guard.baseline_ready()) return false;
+        const auto token = network_.begin_hold();
+        if (!token) return false;
+        const auto* running = esp_ota_get_running_partition();
+        const auto* selected = esp_ota_get_boot_partition();
+        esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+        const auto result = running ? esp_ota_get_state_partition(running, &state) : ESP_FAIL;
+        bool ok = result == ESP_OK && state == ESP_OTA_IMG_VALID;
+        if (!ok && running && running == selected &&
+            (result == ESP_ERR_NOT_FOUND || (result == ESP_OK && state == ESP_OTA_IMG_UNDEFINED)))
+            ok = esp_ota_set_boot_partition(running) == ESP_OK && esp_ota_mark_app_valid_cancel_rollback() == ESP_OK;
+        if (ok) boot_guard.baseline_confirmed();
+        network_.end_hold(token);
+        return ok;
+    }
+    std::unique_ptr<device_web::OtaPort> create_ota_port() override {
+        return std::unique_ptr<device_web::OtaPort>(new (std::nothrow) RequestOta(network_, journal_, audit_));
+    }
+    uint64_t now_ms() override { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
+    void reconcile() {
+        if (boot_guard.pending() || !network_.begin_background_work()) return;
+        device_ota::JournalEntry entry;
+        if (journal_.load(&entry) == device_ota::StorageResult::Ok) {
+            const auto* running = esp_ota_get_running_partition();
+            const auto* selected = esp_ota_get_boot_partition();
+            const auto* target = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                static_cast<esp_partition_subtype_t>(entry.target_subtype), nullptr);
+            if (running && selected && target) {
+                esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+                auto observed = device_ota::BootState::Unknown;
+                if (esp_ota_get_state_partition(target, &state) == ESP_OK) {
+                    if (state == ESP_OTA_IMG_PENDING_VERIFY) observed = device_ota::BootState::PendingVerification;
+                    else if (state == ESP_OTA_IMG_VALID) observed = device_ota::BootState::Valid;
+                    else if (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED) observed = device_ota::BootState::Invalid;
+                }
+                const auto result = device_ota::reconcile(journal_, audit_, running->subtype, selected->subtype, observed, now_ms());
+                if (result == device_ota::RecoveryResult::RestartRequired) esp_restart();
+            }
+        }
+        network_.end_background_work();
+    }
+private:
+    device_network::NetworkOwner& network_;
+    device_ota::Journal& journal_;
+    device_ota::KvAudit& audit_;
+};
+}
+
+extern "C" void app_main()
+{
+    boot_guard.start();
+    if (!device_auth::crypto::initialize_entropy_before_radio()) { boot_guard.fail(); return; }
+    static device_storage::NvsStore storage(kNamespace);
+    if (storage.initialize() != device_storage::Result::Ok) { boot_guard.fail(); return; }
+    boot_guard.ready(kStorageReady);
+    static device_auth::KvCredentialStorage credentials(storage, "admin_auth");
+    static device_auth::StorageFaultLatch auth_latch;
+    static device_auth::AuthService auth(credentials, auth_latch, CONFIG_MANAGED_DEVICE_ADMIN_USERNAME);
+    if (auth.initialize(CONFIG_MANAGED_DEVICE_BOOTSTRAP_PASSWORD, true) != device_auth::AuthResult::Ok) { boot_guard.fail(); return; }
+    boot_guard.ready(kAuthReady);
+    static device_network::StorageFaultLatch network_latch;
+    static device_network::PersistentSettings settings(storage, network_latch,
+        {"wifi", "wifi_rollback", "ap_password", CONFIG_MANAGED_DEVICE_AP_PASSWORD});
+    static device_network::NetworkOwner network(settings);
+    if (network.start({CONFIG_MANAGED_DEVICE_HOSTNAME, CONFIG_MANAGED_DEVICE_AP_SSID}) != ESP_OK) { boot_guard.fail(); return; }
+    boot_guard.ready(kNetworkReady);
+    static device_tls::StorageFaultLatch tls_latch;
+    static device_tls::EspBackend tls_backend;
+    static device_tls::Identity identity(tls_backend, tls_latch);
+    if (!identity.initialize(storage, {"tls_identity", std::string(CONFIG_MANAGED_DEVICE_HOSTNAME) + ".local", "Managed Device"})) {
+        boot_guard.fail(); return;
+    }
+    ESP_LOGI(kLogTag, "Main task minimum free stack: %u bytes", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    static device_ota::KvJournalStorage journal_storage(storage, "ota_attempt");
+    static device_ota::JournalFaultLatch journal_latch;
+    static device_ota::Journal journal(journal_storage, journal_latch, kOtaPolicy);
+    static device_ota::AuditFaultLatch audit_latch;
+    static device_ota::KvAudit audit(storage, audit_latch, "ota_audit");
+    static Application app(network, journal, audit);
+    static device_web::AuthHttp auth_http(auth, {"__Host-device_session", 1024, 1024});
+    static device_web::NetworkHttp network_http(auth_http, app, {1024, 1024});
+    static device_web::Management management(auth_http, network_http, app,
+                                              {device_web::default_page(), 1024, kUploadConfig, device_web::default_stylesheet()});
+    httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
+    config.httpd.max_uri_handlers = device_web::Management::kRouteCount;
+    config.httpd.max_open_sockets = 2;
+    config.httpd.max_resp_headers = 12;
+    config.httpd.stack_size = 12288;
+    config.servercert = identity.certificate().data();
+    config.servercert_len = identity.certificate().size();
+    config.prvtkey_pem = identity.private_key().data();
+    config.prvtkey_len = identity.private_key().size();
+    httpd_handle_t server = nullptr;
+    if (httpd_ssl_start(&server, &config) != ESP_OK) { boot_guard.fail(); return; }
+    if (management.register_routes(server) != ESP_OK) { httpd_ssl_stop(server); boot_guard.fail(); return; }
+    boot_guard.ready(kWebReady);
+    ESP_LOGI(kLogTag, "HTTPS management ready");
+    uint64_t next_recovery = 0;
+    for (;;) {
+        network.poll();
+        const auto now = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+        if (now >= next_recovery) { app.reconcile(); next_recovery = now + kRecoveryPeriodMs; }
+        vTaskDelay(kPollPeriod);
+    }
+}

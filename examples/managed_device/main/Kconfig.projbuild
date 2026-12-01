@@ -1,0 +1,17 @@
+menu "Managed device example"
+config MANAGED_DEVICE_HOSTNAME
+    string "Device hostname"
+    default "device-example"
+config MANAGED_DEVICE_AP_SSID
+    string "Recovery AP SSID"
+    default "Device-Setup"
+config MANAGED_DEVICE_AP_PASSWORD
+    string "Initial recovery AP password"
+    default ""
+config MANAGED_DEVICE_ADMIN_USERNAME
+    string "Administrator username"
+    default "operator"
+config MANAGED_DEVICE_BOOTSTRAP_PASSWORD
+    string "Initial administrator password"
+    default ""
+endmenu

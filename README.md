@@ -13,6 +13,12 @@ Reusable ESP-IDF components for device management, networking, OTA updates, and 
   password verification, CSRF tokens and secure random generation.
 - [`device_ota`](components/device_ota/README.md) — update transactions,
   recovery journal and ESP-IDF OTA target and boot guard.
+- [`device_storage`](components/device_storage/README.md) — configurable
+  ESP-IDF NVS blob storage and a portable key/value interface.
+- [`device_tls`](components/device_tls/README.md) — persistent TLS identity
+  with an ESP-IDF certificate backend.
+- [`device_web`](components/device_web/README.md) — HTTPS management routes and
+  a configurable provisioning, authentication and OTA portal.
 
 ## ESP-IDF integration
 

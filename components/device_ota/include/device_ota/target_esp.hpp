@@ -1,19 +1,12 @@
 #pragma once
 
 #include "device_ota/journal.hpp"
+#include "device_ota/audit.hpp"
 #include "device_ota/transaction.hpp"
 #include "esp_ota_ops.h"
 #include "mbedtls/sha256.h"
 
 namespace device_ota {
-enum class FailureReason { Aborted, BeginFailed, WriteFailed, FinalizeFailed, SizeMismatch, JournalFailed, AuditFailed };
-class TargetAudit {
-public:
-    virtual ~TargetAudit() = default;
-    virtual bool prepared(const JournalEntry& entry, uint64_t now_ms) = 0;
-    virtual bool failed(const JournalEntry& entry, bool digest_complete, FailureReason reason, uint64_t now_ms) = 0;
-};
-
 class EspOtaTarget final : public OtaTarget {
 public:
     EspOtaTarget(Journal& journal, TargetAudit& audit);

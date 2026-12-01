@@ -1,14 +1,14 @@
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "src/transaction.cpp" "src/boot_health.cpp" "src/journal.cpp" "src/recovery.cpp" "src/target_esp.cpp" "src/boot_guard_esp.cpp"
-                           INCLUDE_DIRS "include" REQUIRES app_update mbedtls esp_timer bootloader_support esp_hw_support esp_system freertos)
+    idf_component_register(SRCS "src/transaction.cpp" "src/boot_health.cpp" "src/journal.cpp" "src/recovery.cpp" "src/target_esp.cpp" "src/boot_guard_esp.cpp" "src/kv_audit.cpp"
+                           INCLUDE_DIRS "include" REQUIRES app_update mbedtls esp_timer bootloader_support esp_hw_support esp_system freertos device_storage)
     target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 else()
     cmake_minimum_required(VERSION 3.16)
     project(device_ota LANGUAGES CXX)
     enable_testing()
-    add_library(device_ota src/transaction.cpp src/boot_health.cpp src/journal.cpp src/recovery.cpp)
+    add_library(device_ota src/transaction.cpp src/boot_health.cpp src/journal.cpp src/recovery.cpp src/kv_audit.cpp)
     target_compile_features(device_ota PUBLIC cxx_std_17)
-    target_include_directories(device_ota PUBLIC include)
+    target_include_directories(device_ota PUBLIC include "${CMAKE_CURRENT_LIST_DIR}/../device_storage/include")
     add_executable(device_ota_test tests/core_test.cpp)
     target_link_libraries(device_ota_test PRIVATE device_ota)
     add_test(NAME device_ota_test COMMAND device_ota_test)

@@ -15,17 +15,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [event_journal, device_time, device_network, device_auth, device_ota]
+        component: [event_journal, device_time, device_network, device_auth, device_ota, device_storage, device_tls, device_web]
         build_type: [Debug, Release]
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # Версия 6
-      - name: Install OpenSSL development files
-        if: matrix.component == 'device_auth'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Install host development files
+        if: matrix.component == 'device_auth' || matrix.component == 'device_web'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev libcjson-dev
       - name: Configure
         run: cmake -S "components/${{ matrix.component }}" -B build -DCMAKE_BUILD_TYPE="${{ matrix.build_type }}"
       - name: Build
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
+
+  example-esp32c3:
+    name: managed_device (ESP32-C3)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # Версия 6
+      - name: Build example with ESP-IDF 5.5.3
+        run: >-
+          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project/examples/managed_device
+          espressif/idf:v5.5.3@sha256:8ccd4d2ce413889c6c2bba57e986c670302094efb91c913c6091152e317a7805
+          idf.py build

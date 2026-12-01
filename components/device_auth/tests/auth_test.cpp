@@ -1,4 +1,5 @@
 #include "device_auth/service.hpp"
+#include "device_auth/kv_storage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,10 +20,32 @@ public:
     bool fail = false;
     bool write_before_failure = false;
 };
+class Kv final : public device_storage::KeyValueStore {
+public:
+    device_storage::Result get(const std::string& key, std::vector<uint8_t>* out) const override {
+        if (key != saved_key) return device_storage::Result::NotFound;
+        *out = bytes; return device_storage::Result::Ok;
+    }
+    device_storage::Result put(const std::string& key, const std::vector<uint8_t>& value) override {
+        saved_key = key; bytes = value; return fail ? device_storage::Result::Failed : device_storage::Result::Ok;
+    }
+    device_storage::Result erase(const std::string&) override { return device_storage::Result::Failed; }
+    std::string saved_key;
+    std::vector<uint8_t> bytes;
+    bool fail = false;
+};
 }
 
 int main()
 {
+    Kv kv;
+    KvCredentialStorage adapter(kv, "custom_auth");
+    std::vector<uint8_t> stored;
+    require(adapter.load(&stored) == StorageResult::NotFound, "missing credentials distinguished");
+    require(adapter.save({1, 2}) == StorageResult::Ok && kv.saved_key == "custom_auth" &&
+            adapter.load(&stored) == StorageResult::Ok && stored == std::vector<uint8_t>({1, 2}), "configured key used");
+    kv.fail = true;
+    require(adapter.save({3}) == StorageResult::Failed, "ambiguous write remains failed despite visible bytes");
     Storage empty;
     StorageFaultLatch empty_latch;
     AuthService requires_bootstrap(empty, empty_latch, "operator");

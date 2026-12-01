@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Device setup</title><link rel="stylesheet" href="/device/style.css"></head>
+<body><h1>Device setup</h1><p id="message" role="status"></p>
+<fieldset><legend>Administrator</legend><form id="login"><label>Username <input id="username" autocomplete="username" required></label><label>Password <input id="password" type="password" autocomplete="current-password" required></label><button>Sign in</button></form><form id="passwordForm"><label>New password <input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label><button>Change password</button></form><button id="logout" type="button">Sign out</button></fieldset>
+<fieldset><legend>Network</legend><form id="wifi"><label>Wi-Fi SSID <input id="ssid" maxlength="32" required></label><label>Wi-Fi password <input id="wifiPassword" type="password" maxlength="63"></label><button>Save and connect</button></form><form id="apPasswordForm"><label>Recovery AP password <input id="apPassword" type="password" minlength="8" maxlength="63" required></label><button>Change AP password</button></form><button id="recovery" type="button">Open recovery AP</button><button id="refresh" type="button">Refresh status</button><pre id="status"></pre></fieldset>
+<fieldset><legend>Firmware update</legend><button id="baseline" type="button">Confirm current firmware</button><form id="ota"><label>Firmware image <input id="image" type="file" accept=".bin" required></label><button>Upload</button></form><pre id="otaStatus"></pre></fieldset>
+<script>
+let csrf='';
+const el=id=>document.getElementById(id);
+function show(message){el('message').textContent=message;}
+async function call(path,method='GET',body){const options={method,headers:{}};if(method!=='GET'){options.headers['X-CSRF-Token']=csrf;options.headers['Content-Type']='application/json';options.body=JSON.stringify(body||{});}const response=await fetch(path,options);let data={};try{data=await response.json();}catch(_){}if(!response.ok)throw new Error(data.error||('HTTP '+response.status));return data;}
+async function refresh(){try{el('status').textContent=JSON.stringify(await call('/api/status'),null,2);el('otaStatus').textContent=JSON.stringify(await call('/api/ota'),null,2);}catch(error){show(error.message);}}
+el('login').onsubmit=async event=>{event.preventDefault();try{const data=await call('/api/login','POST',{username:el('username').value,password:el('password').value});el('password').value='';csrf=data.csrf;show(data.password_change_required?'Change the initial password.':'Signed in.');if(!data.password_change_required)await refresh();}catch(error){show(error.message);}};
+el('passwordForm').onsubmit=async event=>{event.preventDefault();try{await call('/api/password','POST',{new_password:el('newPassword').value});el('newPassword').value='';csrf='';show('Password changed. Sign in again.');}catch(error){show(error.message);}};
+el('logout').onclick=async()=>{try{await call('/api/logout','POST');csrf='';show('Signed out.');}catch(error){show(error.message);}};
+el('wifi').onsubmit=async event=>{event.preventDefault();try{await call('/api/wifi','POST',{ssid:el('ssid').value,password:el('wifiPassword').value});el('wifiPassword').value='';show('Network change queued. Reconnect if needed.');}catch(error){show(error.message);}};
+el('apPasswordForm').onsubmit=async event=>{event.preventDefault();try{await call('/api/network/ap-password','POST',{password:el('apPassword').value});el('apPassword').value='';show('AP password change queued.');}catch(error){show(error.message);}};
+el('recovery').onclick=async()=>{try{await call('/api/network/recovery','POST');show('Recovery AP requested.');}catch(error){show(error.message);}};
+el('refresh').onclick=refresh;
+el('baseline').onclick=async()=>{try{await call('/api/ota/baseline','POST');show('Current firmware confirmed.');await refresh();}catch(error){show(error.message);}};
+el('ota').onsubmit=event=>{event.preventDefault();const file=el('image').files[0];if(!file)return;const xhr=new XMLHttpRequest();xhr.open('POST','/api/ota/upload');xhr.setRequestHeader('Content-Type','application/octet-stream');xhr.setRequestHeader('X-CSRF-Token',csrf);xhr.onload=()=>show(xhr.status===202?'Update accepted. Reconnect and verify the running version.':'Upload failed: HTTP '+xhr.status);xhr.onerror=()=>show('Connection lost. Reconnect and check the update status.');xhr.send(file);};
+</script></body></html>
