@@ -24,6 +24,10 @@ bool decode(const std::vector<uint8_t>& bytes, AuditSnapshot* out)
     decoded.failed = bytes[1] & kFailed;
     decoded.confirmed = bytes[1] & kConfirmed;
     decoded.recovery_unconfirmed = bytes[1] & kRecoveryUnconfirmed;
+    decoded.digest_complete = bytes[3] == 1;
+    if (decoded.digest_complete) std::copy(bytes.begin() + 16, bytes.end(), decoded.sha256.begin());
+    if (decoded.failed && bytes[2] <= static_cast<uint8_t>(FailureReason::AuditFailed))
+        decoded.failure_reason = static_cast<FailureReason>(bytes[2]);
     *out = decoded;
     return true;
 }

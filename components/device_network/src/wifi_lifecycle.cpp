@@ -60,6 +60,7 @@ void WifiLifecycle::connect_saved(Attempt kind, uint64_t now)
     if (!port_.connect(saved_, next_attempt())) {
         attempt_kind_ = Attempt::None;
         retry_at_ = now + kRetryMs;
+        if (status_.intentional_reconnect) status_.intentional_reconnect = false;
         status_.message = "Unable to start saved Wi-Fi connection; retrying";
     }
 }
@@ -69,7 +70,10 @@ NetworkResult WifiLifecycle::open_recovery(uint64_t now)
     if (!initialized_) return NetworkResult::NotReady;
     if (maintenance_ != Maintenance::None || status_.ap_active || status_.trial) return NetworkResult::Busy;
     if (!port_.open_ap(ap_password_)) {
-        if (port_.ap_restarted_station() && have_saved_) connect_saved(Attempt::Restore, now);
+        if (port_.ap_restarted_station() && have_saved_) {
+            status_.intentional_reconnect = true;
+            connect_saved(Attempt::Restore, now);
+        }
         return NetworkResult::DriverFailed;
     }
     status_.ap_active = true;
@@ -81,6 +85,7 @@ NetworkResult WifiLifecycle::open_recovery(uint64_t now)
     status_.message = "Recovery access point enabled for five minutes";
     status_.indication = NetworkIndication::AccessPoint;
     if (port_.ap_restarted_station() && have_saved_) {
+        status_.intentional_reconnect = true;
         connect_saved(Attempt::Saved, now);
         status_.message = "Recovery AP enabled; reconnecting station after AP password update";
     }
@@ -105,6 +110,7 @@ NetworkResult WifiLifecycle::configure_wifi(const WifiCredentials& credentials, 
     if (maintenance_ != Maintenance::None || !status_.ap_active || status_.trial || status_.ap_closing) return NetworkResult::Busy;
     if (!valid_wifi_credentials(credentials)) return NetworkResult::Invalid;
     candidate_ = credentials;
+    status_.intentional_reconnect = true;
     failure_indication_until_ = 0;
     clear_ip();
     status_.trial = true;
@@ -166,6 +172,7 @@ void WifiLifecycle::got_ip(uint32_t attempt, const std::string& ip, uint64_t now
     }
     status_.state = "connected";
     status_.connected = true;
+    status_.intentional_reconnect = false;
     startup_fallback_deadline_ = 0;
     status_.sta_ip = ip;
     status_.ssid = saved_.ssid;
@@ -181,6 +188,7 @@ void WifiLifecycle::disconnected(uint32_t attempt, uint64_t now)
         return;
     }
     clear_ip();
+    status_.intentional_reconnect = false;
     attempt_kind_ = Attempt::None;
     retry_at_ = now + kRetryMs;
     status_.state = "reconnecting";
@@ -219,6 +227,7 @@ NetworkResult WifiLifecycle::enter_maintenance(uint64_t now)
     if (!initialized_) return NetworkResult::NotReady;
     if (!status_.ap_active || status_.trial || status_.ap_closing || maintenance_ != Maintenance::None) return NetworkResult::Busy;
     if (!port_.disconnect()) return NetworkResult::DriverFailed;
+    status_.intentional_reconnect = true;
     maintenance_ = Maintenance::Entering;
     maintenance_deadline_ = now + kMaintenanceQuiesceMs;
     status_.maintenance_entering = true;
@@ -238,6 +247,7 @@ NetworkResult WifiLifecycle::exit_maintenance(uint64_t now)
     if (status_.ap_deadline_ms) status_.ap_deadline_ms = now + kApLifetimeMs;
     if (have_saved_) connect_saved(Attempt::Restore, now);
     else {
+        status_.intentional_reconnect = false;
         status_.state = "ap_ready";
         status_.message = "Setup access point is ready";
     }
@@ -261,7 +271,7 @@ void WifiLifecycle::restore_after_failed_maintenance(uint64_t now)
     status_.maintenance_entering = false;
     if (status_.ap_deadline_ms) status_.ap_deadline_ms = now + kApLifetimeMs;
     if (have_saved_) connect_saved(Attempt::Restore, now);
-    else { status_.state = "ap_ready"; status_.message = "Setup access point is ready"; }
+    else { status_.intentional_reconnect = false; status_.state = "ap_ready"; status_.message = "Setup access point is ready"; }
 }
 
 void WifiLifecycle::extend_ap_deadline(uint64_t elapsed_ms)
@@ -322,6 +332,7 @@ void WifiLifecycle::poll(uint64_t now)
     if (attempt_kind_ != Attempt::None && now >= attempt_deadline_) {
         if (attempt_kind_ == Attempt::Trial) fail_trial(now, "New Wi-Fi timed out; restoring previous network");
         else {
+            if (status_.intentional_reconnect) status_.intentional_reconnect = false;
             port_.disconnect();
             attempt_kind_ = Attempt::None;
             clear_ip();

@@ -33,6 +33,7 @@ struct WifiStatus {
     bool maintenance_entering = false;
     bool custom_ap_password = false;
     bool trial = false;
+    bool intentional_reconnect = false;
     uint64_t ap_deadline_ms = 0;
     NetworkIndication indication = NetworkIndication::Idle;
 };

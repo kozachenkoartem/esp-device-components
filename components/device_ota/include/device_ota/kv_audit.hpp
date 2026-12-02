@@ -4,6 +4,7 @@
 #include "device_ota/recovery.hpp"
 #include "device_storage/kv.hpp"
 #include <atomic>
+#include <optional>
 #include <utility>
 
 namespace device_ota {
@@ -22,6 +23,9 @@ struct AuditSnapshot {
     bool failed = false;
     bool confirmed = false;
     bool recovery_unconfirmed = false;
+    bool digest_complete = false;
+    std::array<uint8_t, 32> sha256{};
+    std::optional<FailureReason> failure_reason;
 };
 
 class KvAudit final : public TargetAudit, public RecoveryAudit {
@@ -32,6 +36,7 @@ public:
     bool failed(const JournalEntry& entry, bool digest_complete, FailureReason reason, uint64_t now_ms) override;
     bool record_once(const JournalEntry& entry, bool confirmed, uint64_t now_ms) override;
     device_storage::Result snapshot(AuditSnapshot* out) const;
+    bool healthy() const { return !latch_.failed(); }
 private:
     bool record(const JournalEntry& entry, uint8_t event, bool digest_complete, uint8_t reason);
     device_storage::KeyValueStore& storage_;

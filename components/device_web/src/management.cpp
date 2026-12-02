@@ -10,7 +10,8 @@ constexpr Route kRoutes[] = {
     {"/api/wifi", HTTP_POST}, {"/api/acknowledge", HTTP_POST}, {"/api/network/recovery", HTTP_POST},
     {"/api/network/ap-password", HTTP_POST}, {"/api/maintenance", HTTP_GET},
     {"/api/maintenance", HTTP_POST}, {"/api/maintenance", HTTP_DELETE}, {"/api/ota", HTTP_GET},
-    {"/api/ota/baseline", HTTP_POST}, {"/api/ota/upload", HTTP_POST}
+    {"/api/ota/baseline", HTTP_POST}, {"/api/ota/upload", HTTP_POST}, {"/api/device/events", HTTP_GET},
+    {"/device/extension.js", HTTP_GET}
 };
 static_assert(sizeof(kRoutes) / sizeof(kRoutes[0]) == Management::kRouteCount);
 
@@ -69,22 +70,32 @@ esp_err_t Management::handle(httpd_req_t* request)
     const auto path = uri.substr(0, uri.find('?'));
     if (path == "/") {
         httpd_resp_set_type(request, "text/html; charset=utf-8");
-        httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        httpd_resp_set_hdr(request, "Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         return httpd_resp_send(request, config_.page.data(), config_.page.size());
     }
     if (path == "/device/style.css" && request->method == HTTP_GET) {
         httpd_resp_set_type(request, "text/css; charset=utf-8");
         return httpd_resp_send(request, config_.stylesheet.data(), config_.stylesheet.size());
     }
+    if (path == "/device/extension.js" && request->method == HTTP_GET) {
+        httpd_resp_set_type(request, "application/javascript; charset=utf-8");
+        return httpd_resp_send(request, config_.extension_script.empty() ? "" : config_.extension_script.data(), config_.extension_script.size());
+    }
     if (AuthHttp::handles(path)) return auth_.handle(request, path, port_.now_ms());
     if (NetworkHttp::handles(path)) return network_.handle(request, path, port_.now_ms());
     const bool mutation = request->method == HTTP_POST || request->method == HTTP_DELETE;
-    if (request->method == HTTP_POST && !auth_.same_origin(request))
+    if (mutation && !auth_.same_origin(request))
         return json_response(request, "403 Forbidden", "{\"error\":\"Cross-origin request denied\"}");
     const auto access = auth_.authorize(request, mutation, false, port_.now_ms());
     if (access != device_auth::AuthResult::Ok) return auth_.reject_access(request, access);
     if (path == "/api/status" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.status_json());
     if (path == "/api/ota" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.ota_status_json());
+    if (path == "/api/device/events" && request->method == HTTP_GET) {
+        const auto result = journal_response(uri, config_.journal, config_.journal_subject_allowlist);
+        const char* status = result.status == 200 ? "200 OK" : result.status == 400 ? "400 Bad Request" :
+                             result.status == 409 ? "409 Conflict" : "503 Service Unavailable";
+        return json_response(request, status, result.body);
+    }
     if (path == "/api/ota/baseline" && request->method == HTTP_POST) {
         if (request->content_len <= 0 || static_cast<size_t>(request->content_len) > config_.max_body_size) {
             httpd_resp_set_hdr(request, "Connection", "close");

@@ -34,7 +34,7 @@ esp_err_t NetworkHttp::handle(httpd_req_t* request, const std::string& path, uin
     if (request->method != HTTP_POST && !(maintenance && (request->method == HTTP_GET || request->method == HTTP_DELETE)))
         return ESP_FAIL;
     const bool mutation = request->method != HTTP_GET;
-    if (request->method == HTTP_POST && !auth_.same_origin(request))
+    if (mutation && !auth_.same_origin(request))
         return json_response(request, "403 Forbidden", "{\"error\":\"Cross-origin request denied\"}");
     const auto access = auth_.authorize(request, mutation, false, now_ms);
     if (access != device_auth::AuthResult::Ok) return auth_.reject_access(request, access);

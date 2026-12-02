@@ -37,6 +37,20 @@ struct ManagementPort final : device_web::ManagementPort {
     uint64_t now_ms() override { return 5; }
     bool baseline_confirmed = false;
 };
+struct Journal final : device_web::JournalPort {
+    device_web::JournalResult read(device_web::JournalCursor after, size_t limit, device_web::JournalPage* page) override {
+        ++reads; last = after; require(limit == 32);
+        if (result != device_web::JournalResult::Ok) return result;
+        device_web::JournalRecord event; event.cursor = {1, 7}; event.event_code = 0x8001; event.subject = "\"<img>";
+        page->events.push_back(event); page->next = event.cursor;
+        if (oversized) page->events.resize(33, event);
+        return device_web::JournalResult::Ok;
+    }
+    unsigned reads = 0;
+    bool oversized = false;
+    device_web::JournalResult result = device_web::JournalResult::Ok;
+    device_web::JournalCursor last;
+};
 std::map<std::pair<std::string, httpd_method_t>, httpd_uri_t> routes;
 int registration_attempt = 0, fail_registration = 0, unregister_attempt = 0, fail_unregister = 0;
 }
@@ -113,9 +127,17 @@ int main()
     require(network_http.handle(&wifi, "/api/wifi", 5) == ESP_FAIL && wifi.status == "202 Accepted" &&
             network.reserved == 1 && network.last_operation == device_network::NetworkOperation::Configure &&
             network.last_ssid == "home" && network.finished == 42 && !network.delivered);
+    httpd_req_t cross_delete;
+    cross_delete.method = HTTP_DELETE; cross_delete.headers["Host"] = "device.local";
+    cross_delete.headers["Origin"] = "https://evil.local";
+    cross_delete.headers["Cookie"] = cookie.substr(0, cookie.find(';')); cross_delete.headers["X-CSRF-Token"] = csrf;
+    require(network_http.handle(&cross_delete, "/api/maintenance", 5) == ESP_OK &&
+            cross_delete.status == "403 Forbidden" && network.reserved == 1);
     ManagementPort management_port;
+    Journal journal;
     device_web::Management management(handler, network_http, management_port,
-                                      {"<html></html>", 1024, {4096, 1024, 1024, 300000, 10000}, "body{color:white}"});
+                                      {"<html></html>", 1024, {4096, 1024, 1024, 300000, 10000}, "body{color:white}", &journal, {0x8001},
+                                       "globalThis.deviceExtension=()=>{};"});
     fail_registration = 3;
     require(management.register_routes(reinterpret_cast<void*>(1)) == ESP_FAIL && routes.empty());
     registration_attempt = unregister_attempt = 0; fail_unregister = 1;
@@ -136,11 +158,33 @@ int main()
     css.user_ctx = css_route.user_ctx;
     require(css_route.handler(&css) == ESP_OK && css.response_type == "text/css; charset=utf-8" &&
             css.response == "body{color:white}");
+    httpd_req_t extension;
+    extension.method = HTTP_GET; extension.uri = "/device/extension.js";
+    auto extension_route = routes.at({"/device/extension.js", HTTP_GET});
+    extension.user_ctx = extension_route.user_ctx;
+    require(extension_route.handler(&extension) == ESP_OK && extension.response_type == "application/javascript; charset=utf-8" &&
+            extension.response == "globalThis.deviceExtension=()=>{};");
     httpd_req_t status;
     status.method = HTTP_GET; status.uri = "/api/status"; status.headers["Cookie"] = cookie.substr(0, cookie.find(';'));
     auto route = routes.at({"/api/status", HTTP_GET});
     status.user_ctx = route.user_ctx;
     require(route.handler(&status) == ESP_OK && status.status == "200 OK" && status.response == "{\"status\":\"ready\"}");
+    auto journal_route = routes.at({"/api/device/events", HTTP_GET});
+    httpd_req_t anonymous;
+    anonymous.method = HTTP_GET; anonymous.uri = "/api/device/events"; anonymous.user_ctx = journal_route.user_ctx;
+    require(journal_route.handler(&anonymous) == ESP_OK && anonymous.status == "401 Unauthorized" && journal.reads == 0);
+    httpd_req_t events;
+    events.method = HTTP_GET; events.uri = "/api/device/events?after=1:6"; events.user_ctx = journal_route.user_ctx;
+    events.headers["Cookie"] = cookie.substr(0, cookie.find(';'));
+    require(journal_route.handler(&events) == ESP_OK && events.status == "200 OK" && journal.reads == 1 &&
+            journal.last.epoch == 1 && journal.last.sequence == 6 && events.response.find("\\\"<img>") != std::string::npos);
+    events.uri = "/api/device/events?after=1:6&extra=secret";
+    require(journal_route.handler(&events) == ESP_OK && events.status == "400 Bad Request" && journal.reads == 1);
+    events.uri = "/api/device/events?after=1:6";
+    journal.result = device_web::JournalResult::InvalidCursor;
+    require(journal_route.handler(&events) == ESP_OK && events.status == "409 Conflict");
+    journal.result = device_web::JournalResult::Ok; journal.oversized = true;
+    require(journal_route.handler(&events) == ESP_OK && events.status == "503 Service Unavailable");
     httpd_req_t baseline;
     baseline.method = HTTP_POST; baseline.uri = "/api/ota/baseline"; baseline.body = "{}"; baseline.content_len = 2;
     baseline.headers["Content-Type"] = "application/json"; baseline.headers["Host"] = "device.local";

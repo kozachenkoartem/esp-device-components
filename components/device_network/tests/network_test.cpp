@@ -27,10 +27,12 @@ public:
     bool disconnect() override { return true; }
     bool enter_ap_only() override { return true; }
     bool leave_ap_only() override { return true; }
+    bool ap_restarted_station() const override { return restarted; }
     std::string target;
     uint32_t attempt = 0;
     int opens = 0;
     int closes = 0;
+    bool restarted = false;
 };
 }
 
@@ -45,8 +47,52 @@ int main()
     require(wifi.configure_wifi({"new", "bad-password"}, 3) == NetworkResult::Ok);
     wifi.disconnected(port.attempt, 4);
     require(port.target == "old" && settings.saved.ssid == "old" && wifi.status().ap_active);
+    require(wifi.status().intentional_reconnect);
     wifi.got_ip(port.attempt, "10.0.0.2", 5);
-    require(wifi.status().last_trial == "failed");
+    require(wifi.status().last_trial == "failed" && !wifi.status().intentional_reconnect);
+    require(wifi.enter_maintenance(6) == NetworkResult::Ok && wifi.status().intentional_reconnect);
+    wifi.poll(7);
+    require(wifi.exit_maintenance(8) == NetworkResult::Ok && wifi.status().intentional_reconnect);
+    wifi.got_ip(port.attempt, "10.0.0.2", 9);
+    require(!wifi.status().intentional_reconnect);
+    wifi.event_loss(10);
+    require(!wifi.status().intentional_reconnect);
+    wifi.got_ip(port.attempt, "10.0.0.2", 11);
+    require(!wifi.status().intentional_reconnect);
+    wifi.disconnected(port.attempt, 12);
+    require(!wifi.status().intentional_reconnect);
+
+    Settings failed_restore_settings;
+    Port failed_restore_port;
+    WifiLifecycle failed_restore(failed_restore_settings, failed_restore_port);
+    require(failed_restore.initialize(0));
+    failed_restore.got_ip(failed_restore_port.attempt, "10.0.0.2", 1);
+    require(failed_restore.open_recovery(2) == NetworkResult::Ok);
+    require(failed_restore.configure_wifi({"new", "new-password"}, 3) == NetworkResult::Ok);
+    failed_restore.disconnected(failed_restore_port.attempt, 4);
+    require(failed_restore.status().intentional_reconnect);
+    failed_restore.poll(30005);
+    require(!failed_restore.status().intentional_reconnect);
+
+    Settings restart_settings;
+    Port restart_port;
+    WifiLifecycle restarted(restart_settings, restart_port);
+    require(restarted.initialize(0));
+    restarted.got_ip(restart_port.attempt, "10.0.0.2", 1);
+    restart_port.restarted = true;
+    require(restarted.open_recovery(2) == NetworkResult::Ok && restarted.status().intentional_reconnect);
+    restarted.got_ip(restart_port.attempt, "10.0.0.2", 3);
+    require(!restarted.status().intentional_reconnect);
+
+    Settings failed_ap_restart_settings;
+    Port failed_ap_restart_port;
+    WifiLifecycle failed_ap_restart(failed_ap_restart_settings, failed_ap_restart_port);
+    require(failed_ap_restart.initialize(0));
+    failed_ap_restart.got_ip(failed_ap_restart_port.attempt, "10.0.0.2", 1);
+    failed_ap_restart_port.restarted = true;
+    require(failed_ap_restart.open_recovery(2) == NetworkResult::Ok && failed_ap_restart.status().intentional_reconnect);
+    failed_ap_restart.poll(30003);
+    require(!failed_ap_restart.status().intentional_reconnect);
 
     Settings corrupt;
     corrupt.load_result = SettingsResult::Corrupt;

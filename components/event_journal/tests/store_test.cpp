@@ -35,6 +35,15 @@ public:
 int main()
 {
     using namespace event_journal;
+    for (const size_t offset : {size_t{0}, kDataOffset, kPartitionSize - 1}) {
+        MemoryStorage unknown;
+        const uint8_t marker = 0x42;
+        require(unknown.write(offset, &marker, sizeof(marker)) == Result::Ok);
+        Store protected_store(unknown);
+        require(protected_store.initialize() == Result::Corrupt);
+        uint8_t retained = 0;
+        require(unknown.read(offset, &retained, sizeof(retained)) == Result::Ok && retained == marker);
+    }
     MemoryStorage flash;
     Store store(flash);
     require(store.initialize() == Result::Ok);

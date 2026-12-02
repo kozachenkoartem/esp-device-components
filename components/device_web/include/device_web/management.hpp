@@ -3,6 +3,7 @@
 #include "device_web/auth_http.hpp"
 #include "device_web/network_http.hpp"
 #include "device_web/ota_upload.hpp"
+#include "device_web/journal.hpp"
 #include <array>
 #include <memory>
 #include <string_view>
@@ -23,11 +24,14 @@ struct ManagementConfig {
     size_t max_body_size;
     OtaUploadConfig ota;
     std::string_view stylesheet;
+    JournalPort* journal = nullptr;
+    std::vector<uint16_t> journal_subject_allowlist;
+    std::string_view extension_script;
 };
 
 class Management {
 public:
-    static constexpr size_t kRouteCount = 17;
+    static constexpr size_t kRouteCount = 19;
     Management(AuthHttp& auth, NetworkHttp& network, ManagementPort& port, ManagementConfig config)
         : auth_(auth), network_(network), port_(port), config_(config) {}
     Management(const Management&) = delete;

@@ -69,6 +69,7 @@ public:
     static constexpr size_t kDataOffset = event_journal::kDataOffset;
     static constexpr size_t kPartitionSize = event_journal::kPartitionSize;
     explicit Store(Storage& storage) : storage_(storage) {}
+    bool ready() const;
     Result initialize();
     Result append(Record* record);
     Result append_with_record(Record* record) { return append(record); }

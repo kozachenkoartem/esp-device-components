@@ -119,6 +119,12 @@ void MemoryAuditStorage::corrupt_byte(size_t offset)
     if (offset < bytes_.size()) bytes_[offset] ^= 0x01;
 }
 
+bool AuditStore::ready() const
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    return initialized_ && !clearing_;
+}
+
 AuditResult AuditStore::initialize()
 {
     std::lock_guard<std::mutex> guard(g_lock);
@@ -143,6 +149,10 @@ AuditResult AuditStore::initialize()
     }
     if (newest_slot < 0) {
         if (current_metadata) return AuditResult::Corrupt;
+        for (size_t offset = 0; offset < kPartitionSize; offset += kSectorSize) {
+            if (storage_.read(offset, sector.data(), sector.size()) != AuditResult::Ok) return AuditResult::Unavailable;
+            if (!erased(sector.data(), sector.size())) return AuditResult::Corrupt;
+        }
         for (size_t offset = 0; offset < kPartitionSize; offset += kSectorSize) {
             const AuditResult result = storage_.erase(offset, kSectorSize);
             if (result != AuditResult::Ok) return result;
