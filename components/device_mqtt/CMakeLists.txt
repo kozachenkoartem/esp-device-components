@@ -1,6 +1,6 @@
 if(ESP_PLATFORM)
     idf_component_register(INCLUDE_DIRS "include")
-    target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+    target_compile_features(${COMPONENT_LIB} INTERFACE cxx_std_17)
 else()
     cmake_minimum_required(VERSION 3.16)
     project(device_mqtt LANGUAGES CXX)

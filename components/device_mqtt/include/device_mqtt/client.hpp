@@ -29,16 +29,17 @@ public:
         if (!valid(config)) return StartResult::Invalid;
         if (started_) port_.stop();
         ++generation_;
-        const StartResult result = port_.start(config, *this, generation_);
-        if (result != StartResult::Accepted) {
-            diagnostics_.last_error = Error::ClientRejected;
-            started_ = false;
-            return result;
-        }
         started_ = true;
         diagnostics_.configured = true;
         diagnostics_.connected = false;
         diagnostics_.last_error = Error::None;
+        const StartResult result = port_.start(config, *this, generation_);
+        if (result != StartResult::Accepted) {
+            diagnostics_.last_error = Error::ClientRejected;
+            diagnostics_.connected = false;
+            started_ = false;
+            return result;
+        }
         return result;
     }
 
@@ -98,7 +99,7 @@ private:
     {
         return valid_string(config.host, 255) && config.port != 0 && valid_string(config.username, 128, true) &&
                valid_string(config.password, 256, true) && valid_string(config.client_id, 128) &&
-               valid_string(config.lwt_topic, 256) && valid_string(config.lwt_payload, 1024) &&
+               valid_topic(config.lwt_topic) && valid_string(config.lwt_payload, 1024) &&
                config.reconnect.initial_delay_seconds != 0 &&
                config.reconnect.initial_delay_seconds <= config.reconnect.maximum_delay_seconds &&
                config.queue_capacity != 0 && config.inflight_capacity != 0;
@@ -106,8 +107,12 @@ private:
 
     static bool valid(const PublishRequest& request)
     {
-        return request.qos == 1 && valid_string(request.topic, 256) && request.topic.find_first_of("#+") == std::string::npos &&
-               valid_string(request.payload, 1024);
+        return request.qos == 1 && valid_topic(request.topic) && valid_string(request.payload, 1024);
+    }
+
+    static bool valid_topic(const std::string& value)
+    {
+        return valid_string(value, 256) && value.find_first_of("#+") == std::string::npos;
     }
 
     void on_connected(uint64_t generation) override

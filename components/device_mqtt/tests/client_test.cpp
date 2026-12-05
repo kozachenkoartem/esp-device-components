@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace device_mqtt;
@@ -11,21 +12,30 @@ class FakePort final : public MqttPort {
 public:
     StartResult start(const Config&, Listener& listener, uint64_t generation) override
     {
+        ++start_calls;
         listener_ = &listener;
         generation_ = generation;
+        if (connect_during_start) listener_->on_connected(generation_);
         return start_result;
     }
 
-    void stop() override { stopped = true; }
+    void stop() override { ++stop_calls; }
 
-    PublishResult enqueue(const PublishRequest&) override { return publish_result; }
+    PublishResult enqueue(const PublishRequest&) override
+    {
+        ++enqueue_calls;
+        return publish_result;
+    }
 
     void connected() const { listener_->on_connected(generation_); }
     void failed(Error error) const { listener_->on_error(generation_, error); }
 
     StartResult start_result = StartResult::Accepted;
     PublishResult publish_result = PublishResult::Accepted;
-    bool stopped = false;
+    bool connect_during_start = false;
+    uint32_t start_calls = 0;
+    uint32_t stop_calls = 0;
+    uint32_t enqueue_calls = 0;
 
 private:
     Listener* listener_ = nullptr;
@@ -47,53 +57,143 @@ void expect(bool condition)
     if (!condition) std::abort();
 }
 
-void rejects_invalid_strings()
+std::vector<std::string> invalid_strings()
 {
-    const auto expected = StartResult::Invalid;
+    return {
+        "",
+        std::string("a\0b", 3),
+        "\xc0\x80",
+        "\xc3\x28",
+        "\xe0\x9f\x80",
+        "\xed\xa0\x80",
+        "\xf0\x8f\xbf\xbf",
+        "\xf4\x90\x80\x80",
+    };
+}
+
+void validates_configuration_strings()
+{
+    struct Field {
+        std::string Config::*member;
+        size_t maximum;
+    };
+    const Field fields[] = {
+        {&Config::host, 255},
+        {&Config::client_id, 128},
+        {&Config::lwt_topic, 256},
+        {&Config::lwt_payload, 1024},
+    };
+
+    for (const auto& field : fields) {
+        for (const auto& value : invalid_strings()) {
+            FakePort port;
+            Client client(port);
+            auto config = valid_config();
+            config.*field.member = value;
+            expect(client.start(config) == StartResult::Invalid);
+            expect(port.start_calls == 0);
+        }
+
+        FakePort port;
+        Client client(port);
+        auto config = valid_config();
+        config.*field.member = std::string(field.maximum, 'a');
+        expect(client.start(config) == StartResult::Accepted);
+        expect(port.start_calls == 1);
+
+        FakePort overlong_port;
+        Client overlong_client(overlong_port);
+        config = valid_config();
+        config.*field.member = std::string(field.maximum + 1, 'a');
+        expect(overlong_client.start(config) == StartResult::Invalid);
+        expect(overlong_port.start_calls == 0);
+    }
+}
+
+void rejects_invalid_lwt_topics_before_starting_port()
+{
+    for (const char* topic : {"status/#", "status/+"}) {
+        FakePort port;
+        Client client(port);
+        auto config = valid_config();
+        config.lwt_topic = topic;
+        expect(client.start(config) == StartResult::Invalid);
+        expect(port.start_calls == 0);
+    }
+}
+
+void validates_publish_requests_before_enqueuing()
+{
+    struct Field {
+        std::string PublishRequest::*member;
+        size_t maximum;
+    };
+    const Field fields[] = {
+        {&PublishRequest::topic, 256},
+        {&PublishRequest::payload, 1024},
+    };
+
     FakePort port;
     Client client(port);
+    expect(client.start(valid_config()) == StartResult::Accepted);
 
-    auto config = valid_config();
-    config.host.clear();
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.host.assign(256, 'a');
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.host = "\xc3\x28";
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.client_id = std::string("bad\0id", 6);
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.client_id = "\xc3\x28";
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.lwt_topic = "\xc3\x28";
-    expect(client.start(config) == expected);
-    config = valid_config();
-    config.lwt_payload = std::string("bad\0payload", 11);
-    expect(client.start(config) == expected);
+    for (const auto& field : fields) {
+        for (const auto& value : invalid_strings()) {
+            auto request = valid_request();
+            request.*field.member = value;
+            const auto enqueue_calls = port.enqueue_calls;
+            expect(client.publish(request) == PublishResult::Invalid);
+            expect(port.enqueue_calls == enqueue_calls);
+        }
+
+        auto request = valid_request();
+        request.*field.member = std::string(field.maximum, 'a');
+        expect(client.publish(request) == PublishResult::Accepted);
+
+        request = valid_request();
+        request.*field.member = std::string(field.maximum + 1, 'a');
+        const auto enqueue_calls = port.enqueue_calls;
+        expect(client.publish(request) == PublishResult::Invalid);
+        expect(port.enqueue_calls == enqueue_calls);
+    }
+
+    for (const char* topic : {"status/#", "status/+"}) {
+        auto request = valid_request();
+        request.topic = topic;
+        const auto enqueue_calls = port.enqueue_calls;
+        expect(client.publish(request) == PublishResult::Invalid);
+        expect(port.enqueue_calls == enqueue_calls);
+    }
+
+    for (uint8_t qos : {static_cast<uint8_t>(0), static_cast<uint8_t>(2)}) {
+        auto request = valid_request();
+        request.qos = qos;
+        const auto enqueue_calls = port.enqueue_calls;
+        expect(client.publish(request) == PublishResult::Invalid);
+        expect(port.enqueue_calls == enqueue_calls);
+    }
+
+    auto non_retained = valid_request();
+    non_retained.retain = false;
+    expect(client.publish(non_retained) == PublishResult::Accepted);
+    expect(port.enqueue_calls == 3);
+}
+
+void preserves_synchronous_connection_and_clears_rejected_replacement()
+{
+    FakePort port;
+    port.connect_during_start = true;
+    Client client(port);
 
     expect(client.start(valid_config()) == StartResult::Accepted);
-    auto request = valid_request();
-    request.topic.clear();
-    expect(client.publish(request) == PublishResult::Invalid);
-    request = valid_request();
-    request.topic = "devices/#";
-    expect(client.publish(request) == PublishResult::Invalid);
-    request = valid_request();
-    request.topic = "\xc3\x28";
-    expect(client.publish(request) == PublishResult::Invalid);
-    request = valid_request();
-    request.payload.clear();
-    expect(client.publish(request) == PublishResult::Invalid);
-    request = valid_request();
-    request.payload = "\xc3\x28";
-    expect(client.publish(request) == PublishResult::Invalid);
-    request = valid_request();
-    request.payload = std::string("on\0line", 7);
-    expect(client.publish(request) == PublishResult::Invalid);
+    expect(client.diagnostics().connected);
+
+    port.start_result = StartResult::Rejected;
+    expect(client.start(valid_config()) == StartResult::Rejected);
+    const Diagnostics diagnostics = client.diagnostics();
+    expect(!diagnostics.connected);
+    expect(diagnostics.last_error == Error::ClientRejected);
+    expect(port.stop_calls == 1);
 }
 
 void reports_port_outcomes_and_diagnostics()
@@ -103,9 +203,6 @@ void reports_port_outcomes_and_diagnostics()
     expect(client.publish(valid_request()) == PublishResult::Stopped);
     expect(client.start(valid_config()) == StartResult::Accepted);
     expect(client.publish(valid_request()) == PublishResult::Accepted);
-    auto non_retained = valid_request();
-    non_retained.retain = false;
-    expect(client.publish(non_retained) == PublishResult::Accepted);
 
     port.publish_result = PublishResult::QueueFull;
     expect(client.publish(valid_request()) == PublishResult::QueueFull);
@@ -120,13 +217,16 @@ void reports_port_outcomes_and_diagnostics()
     expect(diagnostics.delivery_errors == 2);
 
     client.stop();
-    expect(port.stopped);
+    expect(port.stop_calls == 1);
     expect(client.publish(valid_request()) == PublishResult::Stopped);
 }
 }
 
 int main()
 {
-    rejects_invalid_strings();
+    validates_configuration_strings();
+    rejects_invalid_lwt_topics_before_starting_port();
+    validates_publish_requests_before_enqueuing();
+    preserves_synchronous_connection_and_clears_rejected_replacement();
     reports_port_outcomes_and_diagnostics();
 }
