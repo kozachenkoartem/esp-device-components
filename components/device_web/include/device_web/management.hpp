@@ -9,6 +9,13 @@
 #include <string_view>
 
 namespace device_web {
+enum class TimeSaveResult { Ok, Invalid, Busy, Failed };
+class TimePort {
+public:
+    virtual ~TimePort() = default;
+    virtual std::string time_status_json() = 0;
+    virtual TimeSaveResult set_time_server(const std::string& server) = 0;
+};
 class ManagementPort {
 public:
     virtual ~ManagementPort() = default;
@@ -27,11 +34,12 @@ struct ManagementConfig {
     JournalPort* journal = nullptr;
     std::vector<uint16_t> journal_subject_allowlist;
     std::string_view extension_script;
+    TimePort* time = nullptr;
 };
 
 class Management {
 public:
-    static constexpr size_t kRouteCount = 19;
+    static constexpr size_t kRouteCount = 21;
     Management(AuthHttp& auth, NetworkHttp& network, ManagementPort& port, ManagementConfig config)
         : auth_(auth), network_(network), port_(port), config_(config) {}
     Management(const Management&) = delete;

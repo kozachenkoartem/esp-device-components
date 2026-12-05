@@ -1,5 +1,6 @@
 #include "device_time/sntp.hpp"
 #include "esp_netif_sntp.h"
+#include "esp_netif.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -12,6 +13,7 @@
 namespace {
 void require(bool value) { if (!value) std::abort(); }
 std::atomic<int> calls{0};
+std::atomic<int> deinits{0};
 std::atomic<int64_t> fake_elapsed_us{500000};
 std::atomic<int64_t> fake_utc_ms{1800000000000};
 std::string mode;
@@ -53,6 +55,8 @@ int64_t esp_timer_get_time()
     return fake_elapsed_us.load();
 }
 bool esp_sntp_enabled() { return mode == "foreign_low"; }
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn callback, void* context) { return callback(context); }
+void esp_netif_sntp_deinit() { ++deinits;callback = nullptr; }
 
 esp_err_t esp_netif_sntp_init(const esp_sntp_config_t* config)
 {
@@ -88,6 +92,27 @@ int main(int argc, char** argv)
     auto& service = device_time::SntpService::instance();
     require(!service.available() && !service.snapshot().timestamp_ms);
     require(!service.start(nullptr) && !service.start("") && calls == 0);
+    if (mode == "reconfigure") {
+        require(service.start("old.example"));
+        fire();require(service.snapshot().timestamp_ms.has_value());
+        require(service.reconfigure("new.example"));
+        require(deinits == 1 && calls == 2 && service.snapshot().timestamp_ms.has_value());
+        require(!service.attempt_synchronized());
+        fire();require(service.attempt_synchronized());
+        require(std::strcmp(server_pointer, "new.example") == 0);
+        return 0;
+    }
+    if (mode == "reconfigure_failure") {
+        require(service.start("old.example"));
+        fire();require(service.snapshot().timestamp_ms.has_value());
+        const char* previous_pointer = server_pointer;
+        mode = "retry";
+        require(!service.reconfigure("replacement-server.example"));
+        require(server_pointer == previous_pointer && std::strcmp(previous_pointer, "replacement-server.example") == 0);
+        require(!service.available() && service.snapshot().timestamp_ms.has_value() && !service.attempt_synchronized());
+        fire();require(!service.attempt_synchronized());
+        return 0;
+    }
     if (mode == "delayed") {
         require(service.start("pool.ntp.org") && service.available());
         require(!service.snapshot().timestamp_ms && !service.snapshot().last_sync_age_ms);

@@ -11,7 +11,7 @@ constexpr Route kRoutes[] = {
     {"/api/network/ap-password", HTTP_POST}, {"/api/maintenance", HTTP_GET},
     {"/api/maintenance", HTTP_POST}, {"/api/maintenance", HTTP_DELETE}, {"/api/ota", HTTP_GET},
     {"/api/ota/baseline", HTTP_POST}, {"/api/ota/upload", HTTP_POST}, {"/api/device/events", HTTP_GET},
-    {"/device/extension.js", HTTP_GET}
+    {"/device/extension.js", HTTP_GET}, {"/api/time", HTTP_GET}, {"/api/time", HTTP_POST}
 };
 static_assert(sizeof(kRoutes) / sizeof(kRoutes[0]) == Management::kRouteCount);
 
@@ -90,6 +90,39 @@ esp_err_t Management::handle(httpd_req_t* request)
     if (access != device_auth::AuthResult::Ok) return auth_.reject_access(request, access);
     if (path == "/api/status" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.status_json());
     if (path == "/api/ota" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.ota_status_json());
+    if (path == "/api/time") {
+        if (!config_.time) return json_response(request, "404 Not Found", "{\"error\":\"Time settings unavailable\"}");
+        if (request->method == HTTP_GET) return json_response(request, "200 OK", config_.time->time_status_json());
+        if (request->method == HTTP_POST) {
+            if (request->content_len <= 0 || static_cast<size_t>(request->content_len) > config_.max_body_size) {
+                httpd_resp_set_hdr(request, "Connection", "close");
+                json_response(request, "413 Payload Too Large", "{\"error\":\"Invalid request size\"}");
+                return ESP_FAIL;
+            }
+            std::string body(request->content_len, '\0');
+            size_t received = 0;
+            while (received < body.size()) {
+                const int count = httpd_req_recv(request, body.data() + received, body.size() - received);
+                if (count <= 0) return ESP_FAIL;
+                received += static_cast<size_t>(count);
+            }
+            const auto size = httpd_req_get_hdr_value_len(request, "Content-Type");
+            std::string type;
+            if (size && size <= config_.ota.max_header_size) {
+                type.resize(size + 1);
+                if (httpd_req_get_hdr_value_str(request, "Content-Type", type.data(), type.size()) != ESP_OK) return ESP_FAIL;
+                type.resize(size);
+            }
+            std::map<std::string, std::string> fields;
+            if (!parse_json(type, body, {"server"}, config_.max_body_size, &fields) || !fields.count("server"))
+                return json_response(request, "400 Bad Request", "{\"error\":\"Expected server string\"}");
+            const auto result = config_.time->set_time_server(fields.at("server"));
+            if (result == TimeSaveResult::Invalid) return json_response(request, "400 Bad Request", "{\"error\":\"Invalid time server\"}");
+            if (result == TimeSaveResult::Busy) return json_response(request, "409 Conflict", "{\"error\":\"Device busy\"}");
+            if (result == TimeSaveResult::Failed) return json_response(request, "503 Service Unavailable", "{\"error\":\"Time settings unavailable\"}");
+            return json_response(request, "200 OK", config_.time->time_status_json());
+        }
+    }
     if (path == "/api/device/events" && request->method == HTTP_GET) {
         const auto result = journal_response(uri, config_.journal, config_.journal_subject_allowlist);
         const char* status = result.status == 200 ? "200 OK" : result.status == 400 ? "400 Bad Request" :
