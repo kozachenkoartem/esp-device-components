@@ -12,9 +12,11 @@ handles Wi-Fi, network, and broker interruptions. Runtime settings must be
 persisted for the next reboot; they cannot modify active credentials, broker,
 or topic configuration.
 
-The callback only places bounded notices on the client queue. Overflow is
-recorded in diagnostics and stale notices are discarded without recreating the
-client. The owner task calls `poll()` to process notices, drain the bounded RAM
+The callback only places bounded notices on the client queue. Each overflow
+advances a notice epoch; the owner discards the extracted and queued notices
+from the older epoch, so a late callback cannot carry stale delivery results
+into a later worker run. Overflow is recorded in diagnostics without recreating
+the client. The owner task calls `poll()` to process notices, drain the bounded RAM
 publish queue, and expire in-flight messages. QoS is always 1. A PUBACK proves
 broker receipt, not exactly-once or downstream persistence; consumers should
 deduplicate event IDs and recover missing history using REST.

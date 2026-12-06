@@ -1,6 +1,7 @@
 #pragma once
 
 #include <device_mqtt/types.hpp>
+#include <device_mqtt/esp_mqtt_sdk.hpp>
 
 #include <cstdint>
 #include <atomic>
@@ -14,6 +15,7 @@ class WorkerWaker {
 public:
     virtual ~WorkerWaker() = default;
     virtual void wake() = 0;
+    virtual void after_notice_extraction() {}
 };
 
 class MqttPort {
@@ -82,7 +84,9 @@ private:
     bool start_attempted_ = false;
     bool start_pending_ = false;
     bool started_ = false;
+    bool connection_seen_ = false;
     std::atomic<bool> notice_overflow_{false};
+    std::atomic<uint64_t> notice_epoch_{0};
     std::atomic<int> latest_connection_{0};
 };
 
@@ -90,6 +94,7 @@ class EspMqttPort final : public MqttPort {
 public:
     struct State;
     EspMqttPort();
+    explicit EspMqttPort(EspMqttSdk& sdk);
     ~EspMqttPort() override;
     EspMqttPort(const EspMqttPort&) = delete;
     EspMqttPort& operator=(const EspMqttPort&) = delete;

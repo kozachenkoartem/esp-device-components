@@ -3,6 +3,8 @@
 #include "fake_mqtt_port.hpp"
 
 #include <cstdlib>
+#include <chrono>
+#include <future>
 #include <string>
 
 namespace {
@@ -12,6 +14,44 @@ void expect(bool condition)
 {
     if (!condition) std::abort();
 }
+
+class CapturingEspMqttSdk final : public EspMqttSdk {
+public:
+    esp_mqtt_client_handle_t init(const esp_mqtt_client_config_t& config) override
+    {
+        transport = config.broker.address.transport;
+        auto_reconnect = !config.network.disable_auto_reconnect;
+        outbox_limit = config.outbox.limit;
+        lwt_qos = config.session.last_will.qos;
+        lwt_retain = config.session.last_will.retain;
+        lwt_topic = config.session.last_will.topic;
+        lwt_payload = config.session.last_will.msg;
+        return reinterpret_cast<void*>(1);
+    }
+    esp_err_t register_event(esp_mqtt_client_handle_t, esp_mqtt_event_id_t event, EspMqttEventHandler value, void* context) override
+    { registered_event = event; handler = value; handler_context = context; return ESP_OK; }
+    esp_err_t unregister_event(esp_mqtt_client_handle_t, esp_mqtt_event_id_t, EspMqttEventHandler) override { return ESP_OK; }
+    esp_err_t start(esp_mqtt_client_handle_t) override { return ESP_OK; }
+    esp_err_t destroy(esp_mqtt_client_handle_t) override { return ESP_OK; }
+    int enqueue(esp_mqtt_client_handle_t, const char*, const char*, int, int, int, bool) override { return 1; }
+    void deleted(int message_id)
+    {
+        esp_mqtt_event_t event{};
+        event.msg_id = message_id;
+        handler(handler_context, nullptr, MQTT_EVENT_DELETED, &event);
+    }
+
+    int transport = 0;
+    bool auto_reconnect = false;
+    size_t outbox_limit = 0;
+    int lwt_qos = 0;
+    bool lwt_retain = false;
+    std::string lwt_topic;
+    std::string lwt_payload;
+    esp_mqtt_event_id_t registered_event = 0;
+    EspMqttEventHandler handler = nullptr;
+    void* handler_context = nullptr;
+};
 
 Config config()
 {
@@ -72,13 +112,82 @@ void starts_once_and_forwards_tcp_outbox_and_lwt()
     expect(port.start_calls == 0);
     expect(worker.wake_calls == 1);
     client.run(100);
-    const auto native = esp_config(configured);
     expect(port.start_calls == 1);
-    expect(native.transport == Transport::Tcp);
-    expect(native.outbox_capacity_bytes == 256);
-    expect(native.lwt_topic == "availability");
-    expect(native.lwt_payload == "offline");
-    expect(native.auto_reconnect && native.report_deleted_messages);
+}
+
+void esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration()
+{
+    CapturingEspMqttSdk sdk;
+    EspMqttPort port(sdk);
+    class Listener final : public MqttPort::Listener {
+    public:
+        void on_connected() override {}
+        void on_disconnected() override {}
+        void on_error(Error) override {}
+        void on_published(int) override {}
+        void on_deleted(int) override { ++deleted_calls; }
+        int deleted_calls = 0;
+    } local_listener;
+    expect(port.start(config(), local_listener) == StartResult::Accepted);
+    expect(sdk.transport == MQTT_TRANSPORT_OVER_TCP);
+    expect(sdk.auto_reconnect);
+    expect(sdk.outbox_limit == 256);
+    expect(sdk.lwt_qos == 1 && sdk.lwt_retain);
+    expect(sdk.lwt_topic == "availability" && sdk.lwt_payload == "offline");
+    expect(sdk.registered_event == MQTT_EVENT_ANY);
+    sdk.deleted(42);
+    expect(local_listener.deleted_calls == 1);
+}
+
+void discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch()
+{
+    test::FakeMqttPort port;
+    test::FakeWorkerWaker worker;
+    Client client(port, worker);
+    client.start(config());
+    client.run(1);
+    port.connected();
+    client.run(2);
+    client.publish(request());
+    client.publish(request());
+    client.run(3);
+    port.published(7);
+    worker.after_extraction = [&] {
+        port.published(8);
+        for (int id = 9; id < 25; ++id) port.published(id);
+    };
+    client.run(4);
+    expect(client.diagnostics().notice_overflows == 1);
+    expect(client.diagnostics().delivered == 0);
+    client.run(5);
+    expect(client.diagnostics().delivered == 0);
+}
+
+void worker_owns_native_lock_while_disconnected_publications_wait_for_native_reconnect()
+{
+    test::NativeLockPort port;
+    port.disconnect_during_start = true;
+    test::FakeWorkerWaker worker;
+    Client client(port, worker);
+    auto limited = config();
+    limited.queue_capacity = 1;
+    client.start(limited);
+    client.run(1);
+    expect(port.start_calls == 1 && port.enqueue_calls == 0);
+    expect(client.publish(request()) == PublishResult::Accepted);
+    expect(port.enqueue_calls == 0);
+    port.connected();
+    std::thread owner([&] { client.run(2); });
+    port.wait_for_worker();
+    port.published(7);
+    expect(client.publish(request()) == PublishResult::Accepted);
+    auto publisher = std::async(std::launch::async, [&] { return client.publish(request()); });
+    expect(publisher.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready);
+    expect(publisher.get() == PublishResult::QueueFull);
+    port.release();
+    owner.join();
+    client.run(3);
+    expect(port.enqueue_calls == 2);
 }
 
 void public_publish_wakes_sole_owner_worker_and_never_calls_port()
@@ -262,8 +371,11 @@ int main()
     rejects_invalid_input_without_exposing_credentials();
     rejects_malformed_utf8_wildcards_and_non_qos_one_messages();
     starts_once_and_forwards_tcp_outbox_and_lwt();
+    esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration();
     public_publish_wakes_sole_owner_worker_and_never_calls_port();
     callback_queue_pressure_coalesces_latest_connection_state_without_deadlock();
+    discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch();
+    worker_owns_native_lock_while_disconnected_publications_wait_for_native_reconnect();
     retains_a_synchronous_connection_notice();
     rejects_second_start_and_restart_without_lifecycle_calls();
     rejects_absent_broker_without_wrapper_retry();

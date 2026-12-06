@@ -2,14 +2,35 @@
 
 #include "esp_err.h"
 #include "mqtt_client.h"
+#ifdef ESP_PLATFORM
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#endif
 
 namespace device_mqtt {
+namespace {
+class NativeEspMqttSdk final : public EspMqttSdk {
+public:
+    esp_mqtt_client_handle_t init(const esp_mqtt_client_config_t& config) override { return esp_mqtt_client_init(&config); }
+    esp_err_t register_event(esp_mqtt_client_handle_t client, esp_mqtt_event_id_t event,
+                             EspMqttEventHandler handler, void* argument) override
+    { return esp_mqtt_client_register_event(client, event, handler, argument); }
+    esp_err_t unregister_event(esp_mqtt_client_handle_t client, esp_mqtt_event_id_t event,
+                               EspMqttEventHandler handler) override
+    { return esp_mqtt_client_unregister_event(client, event, handler); }
+    esp_err_t start(esp_mqtt_client_handle_t client) override { return esp_mqtt_client_start(client); }
+    esp_err_t destroy(esp_mqtt_client_handle_t client) override { return esp_mqtt_client_destroy(client); }
+    int enqueue(esp_mqtt_client_handle_t client, const char* topic, const char* data, int length, int qos,
+                int retain, bool store) override
+    { return esp_mqtt_client_enqueue(client, topic, data, length, qos, retain, store); }
+};
+NativeEspMqttSdk kNativeEspMqttSdk;
+}
 struct EspMqttPort::State {
     esp_mqtt_client_handle_t client = nullptr;
     Listener* listener = nullptr;
+    EspMqttSdk* sdk = nullptr;
 };
 
 namespace {
@@ -31,7 +52,8 @@ void event_handler(void* argument, esp_event_base_t, int32_t event_id, void* eve
 }
 }
 
-EspMqttPort::EspMqttPort() : state_(new State) {}
+EspMqttPort::EspMqttPort() : EspMqttPort(kNativeEspMqttSdk) {}
+EspMqttPort::EspMqttPort(EspMqttSdk& sdk) : state_(new State) { state_->sdk = &sdk; }
 
 EspMqttPort::~EspMqttPort()
 {
@@ -43,7 +65,6 @@ StartResult EspMqttPort::start(const Config& config, Listener& listener)
 {
     if (state_->client) return StartResult::Rejected;
 
-    const auto mapped = esp_config(config);
     esp_mqtt_client_config_t native{};
     native.broker.address.hostname = config.host.c_str();
     native.broker.address.port = config.port;
@@ -51,25 +72,25 @@ StartResult EspMqttPort::start(const Config& config, Listener& listener)
     native.credentials.username = config.username.empty() ? nullptr : config.username.c_str();
     native.credentials.authentication.password = config.password.empty() ? nullptr : config.password.c_str();
     native.credentials.client_id = config.client_id.c_str();
-    native.network.disable_auto_reconnect = !mapped.auto_reconnect;
-    native.outbox.limit = mapped.outbox_capacity_bytes;
-    native.session.last_will.topic = mapped.lwt_topic.c_str();
-    native.session.last_will.msg = mapped.lwt_payload.c_str();
+    native.network.disable_auto_reconnect = false;
+    native.outbox.limit = config.outbox_capacity_bytes;
+    native.session.last_will.topic = config.lwt_topic.c_str();
+    native.session.last_will.msg = config.lwt_payload.c_str();
     native.session.last_will.qos = 1;
     native.session.last_will.retain = true;
 
-    state_->client = esp_mqtt_client_init(&native);
+    state_->client = state_->sdk->init(native);
     if (!state_->client) return StartResult::Rejected;
     state_->listener = &listener;
-    if (esp_mqtt_client_register_event(state_->client, MQTT_EVENT_ANY, event_handler, state_) != ESP_OK) {
-        esp_mqtt_client_destroy(state_->client);
+    if (state_->sdk->register_event(state_->client, MQTT_EVENT_ANY, event_handler, state_) != ESP_OK) {
+        state_->sdk->destroy(state_->client);
         state_->client = nullptr;
         state_->listener = nullptr;
         return StartResult::Rejected;
     }
-    if (esp_mqtt_client_start(state_->client) != ESP_OK) {
-        esp_mqtt_client_unregister_event(state_->client, MQTT_EVENT_ANY, event_handler);
-        esp_mqtt_client_destroy(state_->client);
+    if (state_->sdk->start(state_->client) != ESP_OK) {
+        state_->sdk->unregister_event(state_->client, MQTT_EVENT_ANY, event_handler);
+        state_->sdk->destroy(state_->client);
         state_->client = nullptr;
         state_->listener = nullptr;
         return StartResult::Rejected;
@@ -79,12 +100,13 @@ StartResult EspMqttPort::start(const Config& config, Listener& listener)
 
 EnqueueResult EspMqttPort::enqueue(const PublishRequest& request)
 {
-    const int message_id = esp_mqtt_client_enqueue(state_->client, request.topic.c_str(), request.payload.data(),
-                                                   request.payload.size(), 1, request.retain, true);
+    const int message_id = state_->sdk->enqueue(state_->client, request.topic.c_str(), request.payload.data(),
+                                                request.payload.size(), 1, request.retain, true);
     return {message_id == -2 ? PublishResult::QueueFull : message_id < 0 ? PublishResult::Stopped : PublishResult::Accepted,
             message_id > 0 ? message_id : 0};
 }
 
+#ifdef ESP_PLATFORM
 struct EspMqttWorker::State {
     TaskHandle_t task = nullptr;
     Client* client = nullptr;
@@ -113,4 +135,5 @@ void EspMqttWorker::wake()
 {
     if (state_->task) xTaskNotifyGive(state_->task);
 }
+#endif
 }

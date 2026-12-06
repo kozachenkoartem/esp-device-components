@@ -10,15 +10,6 @@ enum class StartResult { Accepted, Invalid, Rejected };
 enum class PublishResult { Accepted, Invalid, QueueFull, Stopped };
 enum class Transport { Tcp };
 
-struct EspMqttConfig {
-    Transport transport = Transport::Tcp;
-    size_t outbox_capacity_bytes = 0;
-    std::string lwt_topic;
-    std::string lwt_payload;
-    bool auto_reconnect = true;
-    bool report_deleted_messages = true;
-};
-
 struct Config {
     std::string host;
     uint16_t port;
@@ -33,8 +24,6 @@ struct Config {
     size_t outbox_capacity_bytes = 4096;
     Transport transport = Transport::Tcp;
 };
-
-EspMqttConfig esp_config(const Config& config);
 
 struct EnqueueResult {
     PublishResult result;

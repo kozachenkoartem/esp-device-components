@@ -13,7 +13,6 @@ NullWorkerWaker kNullWorkerWaker;
 
 Client::Client(MqttPort& port) : Client(port, kNullWorkerWaker) {}
 Client::Client(MqttPort& port, WorkerWaker& worker) : port_(port), worker_(&worker) {}
-EspMqttConfig esp_config(const Config& config) { return {config.transport, config.outbox_capacity_bytes, config.lwt_topic, config.lwt_payload, true, true}; }
 
 StartResult Client::start(const Config& config)
 {
@@ -57,19 +56,20 @@ void Client::run(uint64_t now_ms)
 {
     Config config;
     bool start = false;
-    std::vector<PublishRequest> requests;
     std::array<Notice, 16> notices{};
     size_t notice_count = 0;
+    uint64_t notice_epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         start = start_pending_;
         start_pending_ = false;
         config = config_;
-        requests.swap(requests_);
         notice_count = notice_count_;
         std::copy_n(notices_.begin(), notice_count, notices.begin());
         notice_count_ = 0;
+        notice_epoch = notice_epoch_.load();
     }
+    worker_->after_notice_extraction();
 
     if (start) {
         const auto result = port_.start(config, *this);
@@ -82,9 +82,14 @@ void Client::run(uint64_t now_ms)
     const bool overflow = notice_overflow_.exchange(false);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (overflow) { ++diagnostics_.notice_overflows; diagnostics_.last_error = Error::NoticeOverflow; notice_count = 0; }
-        if (latest_connection == 1) diagnostics_.connected = true;
-        if (latest_connection == 2) { diagnostics_.connected = false; diagnostics_.last_error = Error::ConnectionLost; ++diagnostics_.reconnect_count; }
+        if (overflow || notice_epoch != notice_epoch_.load()) {
+            ++diagnostics_.notice_overflows;
+            diagnostics_.last_error = Error::NoticeOverflow;
+            notice_count = 0;
+            notice_count_ = 0;
+        }
+        if (latest_connection == 1) { connection_seen_ = true; diagnostics_.connected = true; }
+        if (latest_connection == 2) { connection_seen_ = true; diagnostics_.connected = false; diagnostics_.last_error = Error::ConnectionLost; ++diagnostics_.reconnect_count; }
         for (size_t index = 0; index < notice_count; ++index) {
             const auto& notice = notices[index];
             if (notice.type == NoticeType::Error) { diagnostics_.last_error = notice.error; ++diagnostics_.delivery_errors; }
@@ -96,6 +101,11 @@ void Client::run(uint64_t now_ms)
                 else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::OutboxDeleted; }
             }
         }
+    }
+    std::vector<PublishRequest> requests;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (started_ && (!connection_seen_ || diagnostics_.connected)) requests.swap(requests_);
     }
     for (const auto& request : requests) {
         bool enqueue = false;
@@ -120,7 +130,7 @@ bool Client::valid_string(const std::string& value, size_t maximum, bool empty_a
 bool Client::valid_topic(const std::string& value) { return valid_string(value, 256) && value.find_first_of("#+") == std::string::npos; }
 bool Client::valid(const Config& c) { return valid_string(c.host,255) && c.port && valid_string(c.username,128,true) && valid_string(c.password,256,true) && valid_string(c.client_id,128) && valid_topic(c.lwt_topic) && valid_string(c.lwt_payload,1024) && c.queue_capacity && c.inflight_capacity && c.inflight_timeout_seconds && c.outbox_capacity_bytes && c.transport == Transport::Tcp; }
 bool Client::valid(const PublishRequest& r) { return r.qos == 1 && valid_topic(r.topic) && valid_string(r.payload,1024); }
-void Client::add_notice(Notice notice) { if (!mutex_.try_lock()) { notice_overflow_ = true; return; } if (notice_count_ == notices_.size()) notice_overflow_ = true; else notices_[notice_count_++] = notice; mutex_.unlock(); wake_worker(); }
+void Client::add_notice(Notice notice) { if (!mutex_.try_lock()) { notice_epoch_.fetch_add(1); notice_overflow_ = true; wake_worker(); return; } if (notice_count_ == notices_.size()) { ++notice_epoch_; notice_overflow_ = true; notice_count_ = 0; } else notices_[notice_count_++] = notice; mutex_.unlock(); wake_worker(); }
 void Client::wake_worker() { worker_->wake(); }
 void Client::on_connected() { latest_connection_ = 1; add_notice({NoticeType::Connected}); }
 void Client::on_disconnected() { latest_connection_ = 2; add_notice({NoticeType::Disconnected}); }
