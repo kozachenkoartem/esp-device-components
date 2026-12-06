@@ -62,6 +62,7 @@ std::vector<std::string> invalid_strings()
     return {
         "",
         std::string("a\0b", 3),
+        "\xc2",
         "\xc0\x80",
         "\xc3\x28",
         "\xe0\x9f\x80",
@@ -101,9 +102,56 @@ void validates_configuration_strings()
         expect(client.start(config) == StartResult::Accepted);
         expect(port.start_calls == 1);
 
+        FakePort multibyte_port;
+        Client multibyte_client(multibyte_port);
+        config = valid_config();
+        config.*field.member = "\xc3\xa9";
+        expect(multibyte_client.start(config) == StartResult::Accepted);
+        expect(multibyte_port.start_calls == 1);
+
         FakePort overlong_port;
         Client overlong_client(overlong_port);
         config = valid_config();
+        config.*field.member = std::string(field.maximum + 1, 'a');
+        expect(overlong_client.start(config) == StartResult::Invalid);
+        expect(overlong_port.start_calls == 0);
+    }
+}
+
+void validates_credential_strings()
+{
+    struct Field {
+        std::string Config::*member;
+        size_t maximum;
+    };
+    const Field fields[] = {
+        {&Config::username, 128},
+        {&Config::password, 256},
+    };
+
+    for (const auto& field : fields) {
+        for (const auto& value : invalid_strings()) {
+            if (value.empty()) continue;
+            FakePort port;
+            Client client(port);
+            auto config = valid_config();
+            config.*field.member = value;
+            expect(client.start(config) == StartResult::Invalid);
+            expect(port.start_calls == 0);
+        }
+
+        for (const auto& value : {std::string(), std::string(field.maximum, 'a'), std::string("\xc3\xa9")}) {
+            FakePort port;
+            Client client(port);
+            auto config = valid_config();
+            config.*field.member = value;
+            expect(client.start(config) == StartResult::Accepted);
+            expect(port.start_calls == 1);
+        }
+
+        FakePort overlong_port;
+        Client overlong_client(overlong_port);
+        auto config = valid_config();
         config.*field.member = std::string(field.maximum + 1, 'a');
         expect(overlong_client.start(config) == StartResult::Invalid);
         expect(overlong_port.start_calls == 0);
@@ -151,6 +199,10 @@ void validates_publish_requests_before_enqueuing()
         expect(client.publish(request) == PublishResult::Accepted);
 
         request = valid_request();
+        request.*field.member = "\xc3\xa9";
+        expect(client.publish(request) == PublishResult::Accepted);
+
+        request = valid_request();
         request.*field.member = std::string(field.maximum + 1, 'a');
         const auto enqueue_calls = port.enqueue_calls;
         expect(client.publish(request) == PublishResult::Invalid);
@@ -176,7 +228,7 @@ void validates_publish_requests_before_enqueuing()
     auto non_retained = valid_request();
     non_retained.retain = false;
     expect(client.publish(non_retained) == PublishResult::Accepted);
-    expect(port.enqueue_calls == 3);
+    expect(port.enqueue_calls == 5);
 }
 
 void preserves_synchronous_connection_and_clears_rejected_replacement()
@@ -225,6 +277,7 @@ void reports_port_outcomes_and_diagnostics()
 int main()
 {
     validates_configuration_strings();
+    validates_credential_strings();
     rejects_invalid_lwt_topics_before_starting_port();
     validates_publish_requests_before_enqueuing();
     preserves_synchronous_connection_and_clears_rejected_replacement();
