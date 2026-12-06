@@ -1,0 +1,27 @@
+# device_mqtt
+
+`device_mqtt` is a generic publish-only MQTT 3.1.1 component. The consuming
+firmware owns the `Client`, ESP adapter, callback context, and queue for the
+entire board boot. It validates one immutable boot configuration and starts
+exactly one TCP ESP-MQTT client. A second `start()` or any `restart()` is
+rejected.
+
+After a successful start, the adapter never stops, destroys, reconfigures, or
+explicitly reconnects the ESP-MQTT client. ESP-MQTT native automatic reconnect
+handles Wi-Fi, network, and broker interruptions. Runtime settings must be
+persisted for the next reboot; they cannot modify active credentials, broker,
+or topic configuration.
+
+The callback only places bounded notices on the client queue. Overflow is
+recorded in diagnostics and stale notices are discarded without recreating the
+client. The owner task calls `poll()` to process notices, drain the bounded RAM
+publish queue, and expire in-flight messages. QoS is always 1. A PUBACK proves
+broker receipt, not exactly-once or downstream persistence; consumers should
+deduplicate event IDs and recover missing history using REST.
+
+The native outbox and in-flight tracking are bounded and lossy. Queue pressure,
+outbox deletion, and timeout increment diagnostics; no offline queue is
+persisted. The retained QoS 1 LWT is configured from boot settings. MQTT uses
+unencrypted TCP for a trusted LAN and does not provide TLS or certificate
+validation. Credentials are accepted only as configuration and are never
+returned by diagnostics or logged by this component.

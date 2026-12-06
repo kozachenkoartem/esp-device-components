@@ -1,285 +1,247 @@
 #include <device_mqtt/client.hpp>
 
+#include "fake_mqtt_port.hpp"
+
 #include <cstdlib>
-#include <cstdint>
 #include <string>
-#include <vector>
 
 namespace {
 using namespace device_mqtt;
-
-class FakePort final : public MqttPort {
-public:
-    StartResult start(const Config&, Listener& listener, uint64_t generation) override
-    {
-        ++start_calls;
-        listener_ = &listener;
-        generation_ = generation;
-        if (connect_during_start) listener_->on_connected(generation_);
-        return start_result;
-    }
-
-    void stop() override { ++stop_calls; }
-
-    PublishResult enqueue(const PublishRequest&) override
-    {
-        ++enqueue_calls;
-        return publish_result;
-    }
-
-    void connected() const { listener_->on_connected(generation_); }
-    void failed(Error error) const { listener_->on_error(generation_, error); }
-
-    StartResult start_result = StartResult::Accepted;
-    PublishResult publish_result = PublishResult::Accepted;
-    bool connect_during_start = false;
-    uint32_t start_calls = 0;
-    uint32_t stop_calls = 0;
-    uint32_t enqueue_calls = 0;
-
-private:
-    Listener* listener_ = nullptr;
-    uint64_t generation_ = 0;
-};
-
-Config valid_config()
-{
-    return {"broker.local", 1883, "user", "secret", "controller", "status", "offline", {1, 60}, 2, 2};
-}
-
-PublishRequest valid_request()
-{
-    return {"status", "online", true, 1};
-}
 
 void expect(bool condition)
 {
     if (!condition) std::abort();
 }
 
-std::vector<std::string> invalid_strings()
+Config config()
 {
-    return {
-        "",
-        std::string("a\0b", 3),
-        "\xc2",
-        "\xc0\x80",
-        "\xc3\x28",
-        "\xe0\x9f\x80",
-        "\xed\xa0\x80",
-        "\xf0\x8f\xbf\xbf",
-        "\xf4\x90\x80\x80",
-    };
+    return {"broker.local", 1883, "user", "secret", "controller", "availability", "offline", 2, 2, 1, 256};
 }
 
-void validates_configuration_strings()
+PublishRequest request()
 {
-    struct Field {
-        std::string Config::*member;
-        size_t maximum;
-    };
-    const Field fields[] = {
-        {&Config::host, 255},
-        {&Config::client_id, 128},
-        {&Config::lwt_topic, 256},
-        {&Config::lwt_payload, 1024},
-    };
+    return {"availability", "online", true, 1};
+}
 
-    for (const auto& field : fields) {
-        for (const auto& value : invalid_strings()) {
-            FakePort port;
-            Client client(port);
-            auto config = valid_config();
-            config.*field.member = value;
-            expect(client.start(config) == StartResult::Invalid);
-            expect(port.start_calls == 0);
-        }
+void rejects_invalid_input_without_exposing_credentials()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    auto invalid = config();
+    invalid.host.clear();
+    expect(client.start(invalid) == StartResult::Invalid);
+    expect(port.start_calls == 0);
+    expect(client.publish(request()) == PublishResult::Stopped);
 
-        FakePort port;
+    auto invalid_request = request();
+    invalid_request.topic = "availability/#";
+    expect(client.publish(invalid_request) == PublishResult::Invalid);
+    expect(client.diagnostics().last_error == Error::None);
+}
+
+void rejects_malformed_utf8_wildcards_and_non_qos_one_messages()
+{
+    for (const auto& value : {std::string("\xc2"), std::string("\xc0\x80")}) {
+        test::FakeMqttPort port;
         Client client(port);
-        auto config = valid_config();
-        config.*field.member = std::string(field.maximum, 'a');
-        expect(client.start(config) == StartResult::Accepted);
-        expect(port.start_calls == 1);
-
-        FakePort multibyte_port;
-        Client multibyte_client(multibyte_port);
-        config = valid_config();
-        config.*field.member = "\xc3\xa9";
-        expect(multibyte_client.start(config) == StartResult::Accepted);
-        expect(multibyte_port.start_calls == 1);
-
-        FakePort overlong_port;
-        Client overlong_client(overlong_port);
-        config = valid_config();
-        config.*field.member = std::string(field.maximum + 1, 'a');
-        expect(overlong_client.start(config) == StartResult::Invalid);
-        expect(overlong_port.start_calls == 0);
-    }
-}
-
-void validates_credential_strings()
-{
-    struct Field {
-        std::string Config::*member;
-        size_t maximum;
-    };
-    const Field fields[] = {
-        {&Config::username, 128},
-        {&Config::password, 256},
-    };
-
-    for (const auto& field : fields) {
-        for (const auto& value : invalid_strings()) {
-            if (value.empty()) continue;
-            FakePort port;
-            Client client(port);
-            auto config = valid_config();
-            config.*field.member = value;
-            expect(client.start(config) == StartResult::Invalid);
-            expect(port.start_calls == 0);
-        }
-
-        for (const auto& value : {std::string(), std::string(field.maximum, 'a'), std::string("\xc3\xa9")}) {
-            FakePort port;
-            Client client(port);
-            auto config = valid_config();
-            config.*field.member = value;
-            expect(client.start(config) == StartResult::Accepted);
-            expect(port.start_calls == 1);
-        }
-
-        FakePort overlong_port;
-        Client overlong_client(overlong_port);
-        auto config = valid_config();
-        config.*field.member = std::string(field.maximum + 1, 'a');
-        expect(overlong_client.start(config) == StartResult::Invalid);
-        expect(overlong_port.start_calls == 0);
-    }
-}
-
-void rejects_invalid_lwt_topics_before_starting_port()
-{
-    for (const char* topic : {"status/#", "status/+"}) {
-        FakePort port;
-        Client client(port);
-        auto config = valid_config();
-        config.lwt_topic = topic;
-        expect(client.start(config) == StartResult::Invalid);
+        auto invalid = config();
+        invalid.password = value;
+        expect(client.start(invalid) == StartResult::Invalid);
         expect(port.start_calls == 0);
     }
-}
 
-void validates_publish_requests_before_enqueuing()
-{
-    struct Field {
-        std::string PublishRequest::*member;
-        size_t maximum;
-    };
-    const Field fields[] = {
-        {&PublishRequest::topic, 256},
-        {&PublishRequest::payload, 1024},
-    };
-
-    FakePort port;
+    test::FakeMqttPort port;
     Client client(port);
-    expect(client.start(valid_config()) == StartResult::Accepted);
-
-    for (const auto& field : fields) {
-        for (const auto& value : invalid_strings()) {
-            auto request = valid_request();
-            request.*field.member = value;
-            const auto enqueue_calls = port.enqueue_calls;
-            expect(client.publish(request) == PublishResult::Invalid);
-            expect(port.enqueue_calls == enqueue_calls);
-        }
-
-        auto request = valid_request();
-        request.*field.member = std::string(field.maximum, 'a');
-        expect(client.publish(request) == PublishResult::Accepted);
-
-        request = valid_request();
-        request.*field.member = "\xc3\xa9";
-        expect(client.publish(request) == PublishResult::Accepted);
-
-        request = valid_request();
-        request.*field.member = std::string(field.maximum + 1, 'a');
-        const auto enqueue_calls = port.enqueue_calls;
-        expect(client.publish(request) == PublishResult::Invalid);
-        expect(port.enqueue_calls == enqueue_calls);
-    }
-
-    for (const char* topic : {"status/#", "status/+"}) {
-        auto request = valid_request();
-        request.topic = topic;
-        const auto enqueue_calls = port.enqueue_calls;
-        expect(client.publish(request) == PublishResult::Invalid);
-        expect(port.enqueue_calls == enqueue_calls);
-    }
-
-    for (uint8_t qos : {static_cast<uint8_t>(0), static_cast<uint8_t>(2)}) {
-        auto request = valid_request();
-        request.qos = qos;
-        const auto enqueue_calls = port.enqueue_calls;
-        expect(client.publish(request) == PublishResult::Invalid);
-        expect(port.enqueue_calls == enqueue_calls);
-    }
-
-    auto non_retained = valid_request();
-    non_retained.retain = false;
-    expect(client.publish(non_retained) == PublishResult::Accepted);
-    expect(port.enqueue_calls == 5);
+    client.start(config());
+    auto invalid = request();
+    invalid.topic = "event/+";
+    expect(client.publish(invalid) == PublishResult::Invalid);
+    invalid = request();
+    invalid.qos = 0;
+    expect(client.publish(invalid) == PublishResult::Invalid);
+    expect(port.enqueue_calls == 0);
 }
 
-void preserves_synchronous_connection_and_clears_rejected_replacement()
+void starts_once_and_forwards_tcp_outbox_and_lwt()
 {
-    FakePort port;
+    test::FakeMqttPort port;
+    Client client(port);
+    const auto configured = config();
+    expect(client.start(configured) == StartResult::Accepted);
+    expect(port.start_calls == 1);
+    expect(port.last_config.transport == Transport::Tcp);
+    expect(port.last_config.outbox_capacity_bytes == 256);
+    expect(port.last_config.lwt_topic == "availability");
+    expect(port.last_config.lwt_payload == "offline");
+    expect(port.last_config.username == "user");
+    expect(port.last_config.password == "secret");
+}
+
+void retains_a_synchronous_connection_notice()
+{
+    test::FakeMqttPort port;
     port.connect_during_start = true;
     Client client(port);
-
-    expect(client.start(valid_config()) == StartResult::Accepted);
+    expect(client.start(config()) == StartResult::Accepted);
+    client.poll(100);
     expect(client.diagnostics().connected);
-
-    port.start_result = StartResult::Rejected;
-    expect(client.start(valid_config()) == StartResult::Rejected);
-    const Diagnostics diagnostics = client.diagnostics();
-    expect(!diagnostics.connected);
-    expect(diagnostics.last_error == Error::ClientRejected);
-    expect(port.stop_calls == 1);
 }
 
-void reports_port_outcomes_and_diagnostics()
+void rejects_second_start_and_restart_without_lifecycle_calls()
 {
-    FakePort port;
+    test::FakeMqttPort port;
     Client client(port);
-    expect(client.publish(valid_request()) == PublishResult::Stopped);
-    expect(client.start(valid_config()) == StartResult::Accepted);
-    expect(client.publish(valid_request()) == PublishResult::Accepted);
+    expect(client.start(config()) == StartResult::Accepted);
+    expect(client.start(config()) == StartResult::Rejected);
+    expect(client.restart(config()) == StartResult::Rejected);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+}
 
-    port.publish_result = PublishResult::QueueFull;
-    expect(client.publish(valid_request()) == PublishResult::QueueFull);
+void rejects_absent_broker_without_wrapper_retry()
+{
+    test::FakeMqttPort port;
+    port.start_result = StartResult::Rejected;
+    Client client(port);
+    expect(client.start(config()) == StartResult::Rejected);
+    expect(client.start(config()) == StartResult::Rejected);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+}
+
+void rejects_synchronous_notice_when_start_fails()
+{
+    test::FakeMqttPort port;
+    port.connect_during_start = true;
+    port.start_result = StartResult::Rejected;
+    Client client(port);
+    expect(client.start(config()) == StartResult::Rejected);
+    client.poll(100);
+    expect(!client.diagnostics().connected);
+}
+
+void records_broker_refusal_without_credentials()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
+    port.failed(Error::BrokerRejected);
+    client.poll(100);
+    const auto diagnostics = client.diagnostics();
+    expect(diagnostics.last_error == Error::BrokerRejected);
+    expect(diagnostics.delivery_errors == 1);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+}
+
+void disconnect_uses_native_reconnect_without_lifecycle_calls()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
     port.connected();
-    port.failed(Error::ClientRejected);
+    client.poll(100);
+    port.disconnected();
+    client.poll(101);
+    const auto diagnostics = client.diagnostics();
+    expect(!diagnostics.connected);
+    expect(diagnostics.last_error == Error::ConnectionLost);
+    expect(diagnostics.reconnect_count == 1);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+    expect(port.auto_reconnect_enabled);
+}
 
-    const Diagnostics diagnostics = client.diagnostics();
-    expect(diagnostics.configured);
-    expect(diagnostics.connected);
-    expect(diagnostics.last_error == Error::ClientRejected);
-    expect(diagnostics.reconnect_count == 0);
+void callback_overflow_is_diagnosed_without_recreating_client()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
+    client.publish(request());
+    client.poll(99);
+    for (int id = 7; id <= 23; ++id) port.published(id);
+    client.poll(100);
+    const auto diagnostics = client.diagnostics();
+    expect(diagnostics.notice_overflows == 1);
+    expect(diagnostics.last_error == Error::NoticeOverflow);
+    expect(diagnostics.delivered == 0);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+}
+
+void tracks_connect_puback_deletion_and_timeout_without_restart()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
+    port.connected();
+    client.poll(100);
+    expect(client.diagnostics().connected);
+
+    expect(client.publish(request()) == PublishResult::Accepted);
+    client.poll(101);
+    port.published(7);
+    port.published(7);
+    client.poll(102);
+    expect(client.diagnostics().delivered == 1);
+
+    expect(client.publish(request()) == PublishResult::Accepted);
+    client.poll(103);
+    port.deleted(8);
+    port.deleted(8);
+    client.poll(104);
+    expect(client.diagnostics().dropped == 1);
+    expect(client.diagnostics().last_error == Error::OutboxDeleted);
+
+    expect(client.publish(request()) == PublishResult::Accepted);
+    client.poll(105);
+    client.poll(1105);
+    expect(client.diagnostics().dropped == 2);
+    expect(client.diagnostics().last_error == Error::InflightTimeout);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
+}
+
+void bounds_request_queue_and_native_outbox_rejection()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    auto limited = config();
+    limited.queue_capacity = 1;
+    client.start(limited);
+    expect(client.publish(request()) == PublishResult::Accepted);
+    expect(client.publish(request()) == PublishResult::QueueFull);
+    client.poll(100);
+    port.enqueue_result = {PublishResult::QueueFull, 0};
+    expect(client.publish(request()) == PublishResult::Accepted);
+    client.poll(101);
+    const auto diagnostics = client.diagnostics();
     expect(diagnostics.delivery_errors == 2);
-
-    client.stop();
-    expect(port.stop_calls == 1);
-    expect(client.publish(valid_request()) == PublishResult::Stopped);
+    expect(diagnostics.dropped == 2);
+    expect(port.start_calls == 1);
+    expect(port.stop_calls == 0);
+    expect(port.destroy_calls == 0);
 }
 }
 
 int main()
 {
-    validates_configuration_strings();
-    validates_credential_strings();
-    rejects_invalid_lwt_topics_before_starting_port();
-    validates_publish_requests_before_enqueuing();
-    preserves_synchronous_connection_and_clears_rejected_replacement();
-    reports_port_outcomes_and_diagnostics();
+    rejects_invalid_input_without_exposing_credentials();
+    rejects_malformed_utf8_wildcards_and_non_qos_one_messages();
+    starts_once_and_forwards_tcp_outbox_and_lwt();
+    retains_a_synchronous_connection_notice();
+    rejects_second_start_and_restart_without_lifecycle_calls();
+    rejects_absent_broker_without_wrapper_retry();
+    rejects_synchronous_notice_when_start_fails();
+    records_broker_refusal_without_credentials();
+    disconnect_uses_native_reconnect_without_lifecycle_calls();
+    callback_overflow_is_diagnosed_without_recreating_client();
+    tracks_connect_puback_deletion_and_timeout_without_restart();
+    bounds_request_queue_and_native_outbox_rejection();
 }

@@ -5,14 +5,10 @@
 #include <string>
 
 namespace device_mqtt {
-enum class Error { None, InvalidConfiguration, ClientRejected };
+enum class Error { None, InvalidConfiguration, ClientRejected, BrokerRejected, ConnectionLost, NoticeOverflow, OutboxDeleted, InflightTimeout };
 enum class StartResult { Accepted, Invalid, Rejected };
 enum class PublishResult { Accepted, Invalid, QueueFull, Stopped };
-
-struct ReconnectPolicy {
-    uint32_t initial_delay_seconds;
-    uint32_t maximum_delay_seconds;
-};
+enum class Transport { Tcp };
 
 struct Config {
     std::string host;
@@ -22,9 +18,16 @@ struct Config {
     std::string client_id;
     std::string lwt_topic;
     std::string lwt_payload;
-    ReconnectPolicy reconnect;
     size_t queue_capacity;
     size_t inflight_capacity;
+    uint32_t inflight_timeout_seconds = 30;
+    size_t outbox_capacity_bytes = 4096;
+    Transport transport = Transport::Tcp;
+};
+
+struct EnqueueResult {
+    PublishResult result;
+    int message_id = 0;
 };
 
 struct PublishRequest {
@@ -40,5 +43,8 @@ struct Diagnostics {
     Error last_error = Error::None;
     uint32_t reconnect_count = 0;
     uint32_t delivery_errors = 0;
+    uint32_t notice_overflows = 0;
+    uint32_t delivered = 0;
+    uint32_t dropped = 0;
 };
 }
