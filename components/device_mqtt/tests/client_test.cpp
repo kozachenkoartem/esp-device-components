@@ -41,7 +41,7 @@ void rejects_invalid_input_without_exposing_credentials()
 
 void rejects_malformed_utf8_wildcards_and_non_qos_one_messages()
 {
-    for (const auto& value : {std::string("\xc2"), std::string("\xc0\x80")}) {
+    for (const auto& value : {std::string("\xc2"), std::string("\xc0\x80"), std::string("\xe0\x80\x80"), std::string("\xed\xa0\x80"), std::string("\xf4\x90\x80\x80")}) {
         test::FakeMqttPort port;
         Client client(port);
         auto invalid = config();
