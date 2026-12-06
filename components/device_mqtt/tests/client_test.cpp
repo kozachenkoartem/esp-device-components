@@ -139,7 +139,7 @@ void esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration
     expect(local_listener.deleted_calls == 1);
 }
 
-void discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch()
+void discards_an_extracted_puback_when_callback_overflow_follows_validation()
 {
     test::FakeMqttPort port;
     test::FakeWorkerWaker worker;
@@ -152,10 +152,7 @@ void discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch()
     client.publish(request());
     client.run(3);
     port.published(7);
-    worker.after_extraction = [&] {
-        port.published(8);
-        for (int id = 9; id < 25; ++id) port.published(id);
-    };
+    worker.after_validation = [&] { port.published(8); };
     client.run(4);
     expect(client.diagnostics().notice_overflows == 1);
     expect(client.diagnostics().delivered == 0);
@@ -166,28 +163,30 @@ void discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch()
 void worker_owns_native_lock_while_disconnected_publications_wait_for_native_reconnect()
 {
     test::NativeLockPort port;
-    port.disconnect_during_start = true;
     test::FakeWorkerWaker worker;
     Client client(port, worker);
     auto limited = config();
     limited.queue_capacity = 1;
     client.start(limited);
     client.run(1);
-    expect(port.start_calls == 1 && port.enqueue_calls == 0);
+    port.disconnected();
+    client.run(2);
     expect(client.publish(request()) == PublishResult::Accepted);
+    client.run(3);
     expect(port.enqueue_calls == 0);
+    expect(client.publish(request()) == PublishResult::QueueFull);
     port.connected();
-    std::thread owner([&] { client.run(2); });
+    std::thread owner([&] { client.run(4); });
     port.wait_for_worker();
-    port.published(7);
     expect(client.publish(request()) == PublishResult::Accepted);
     auto publisher = std::async(std::launch::async, [&] { return client.publish(request()); });
     expect(publisher.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready);
     expect(publisher.get() == PublishResult::QueueFull);
     port.release();
     owner.join();
-    client.run(3);
-    expect(port.enqueue_calls == 2);
+    expect(port.enqueue_calls == 1);
+    expect(port.start_calls == 1);
+    expect(client.diagnostics().reconnect_count == 1);
 }
 
 void public_publish_wakes_sole_owner_worker_and_never_calls_port()
@@ -374,7 +373,7 @@ int main()
     esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration();
     public_publish_wakes_sole_owner_worker_and_never_calls_port();
     callback_queue_pressure_coalesces_latest_connection_state_without_deadlock();
-    discards_an_extracted_notice_when_callback_overflow_starts_a_new_epoch();
+    discards_an_extracted_puback_when_callback_overflow_follows_validation();
     worker_owns_native_lock_while_disconnected_publications_wait_for_native_reconnect();
     retains_a_synchronous_connection_notice();
     rejects_second_start_and_restart_without_lifecycle_calls();

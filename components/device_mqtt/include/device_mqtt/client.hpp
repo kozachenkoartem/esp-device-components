@@ -16,6 +16,7 @@ public:
     virtual ~WorkerWaker() = default;
     virtual void wake() = 0;
     virtual void after_notice_extraction() {}
+    virtual void after_notice_validation() {}
 };
 
 class MqttPort {

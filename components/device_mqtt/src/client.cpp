@@ -82,23 +82,39 @@ void Client::run(uint64_t now_ms)
     const bool overflow = notice_overflow_.exchange(false);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (overflow || notice_epoch != notice_epoch_.load()) {
+        auto discard_stale_notices = [&] {
             ++diagnostics_.notice_overflows;
             diagnostics_.last_error = Error::NoticeOverflow;
             notice_count = 0;
             notice_count_ = 0;
+            notice_overflow_.exchange(false);
+        };
+        bool stale_notices = overflow || notice_epoch != notice_epoch_.load();
+        if (!stale_notices) {
+            worker_->after_notice_validation();
+            stale_notices = notice_epoch != notice_epoch_.load();
         }
+        if (stale_notices) discard_stale_notices();
         if (latest_connection == 1) { connection_seen_ = true; diagnostics_.connected = true; }
         if (latest_connection == 2) { connection_seen_ = true; diagnostics_.connected = false; diagnostics_.last_error = Error::ConnectionLost; ++diagnostics_.reconnect_count; }
-        for (size_t index = 0; index < notice_count; ++index) {
-            const auto& notice = notices[index];
-            if (notice.type == NoticeType::Error) { diagnostics_.last_error = notice.error; ++diagnostics_.delivery_errors; }
-            if (notice.type == NoticeType::Published || notice.type == NoticeType::Deleted) {
-                const auto it = std::find_if(inflight_.begin(), inflight_.end(), [&](const auto& entry) { return entry.first == notice.message_id; });
-                if (it == inflight_.end()) continue;
-                inflight_.erase(it);
-                if (notice.type == NoticeType::Published) ++diagnostics_.delivered;
-                else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::OutboxDeleted; }
+        if (!stale_notices) {
+            const auto diagnostics = diagnostics_;
+            const auto inflight = inflight_;
+            for (size_t index = 0; index < notice_count; ++index) {
+                const auto& notice = notices[index];
+                if (notice.type == NoticeType::Error) { diagnostics_.last_error = notice.error; ++diagnostics_.delivery_errors; }
+                if (notice.type == NoticeType::Published || notice.type == NoticeType::Deleted) {
+                    const auto it = std::find_if(inflight_.begin(), inflight_.end(), [&](const auto& entry) { return entry.first == notice.message_id; });
+                    if (it == inflight_.end()) continue;
+                    inflight_.erase(it);
+                    if (notice.type == NoticeType::Published) ++diagnostics_.delivered;
+                    else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::OutboxDeleted; }
+                }
+            }
+            if (notice_epoch != notice_epoch_.load()) {
+                diagnostics_ = diagnostics;
+                inflight_ = inflight;
+                discard_stale_notices();
             }
         }
     }
