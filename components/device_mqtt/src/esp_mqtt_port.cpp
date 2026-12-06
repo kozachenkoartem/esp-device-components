@@ -2,6 +2,9 @@
 
 #include "esp_err.h"
 #include "mqtt_client.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace device_mqtt {
 struct EspMqttPort::State {
@@ -40,6 +43,7 @@ StartResult EspMqttPort::start(const Config& config, Listener& listener)
 {
     if (state_->client) return StartResult::Rejected;
 
+    const auto mapped = esp_config(config);
     esp_mqtt_client_config_t native{};
     native.broker.address.hostname = config.host.c_str();
     native.broker.address.port = config.port;
@@ -47,9 +51,10 @@ StartResult EspMqttPort::start(const Config& config, Listener& listener)
     native.credentials.username = config.username.empty() ? nullptr : config.username.c_str();
     native.credentials.authentication.password = config.password.empty() ? nullptr : config.password.c_str();
     native.credentials.client_id = config.client_id.c_str();
-    native.outbox.limit = config.outbox_capacity_bytes;
-    native.session.last_will.topic = config.lwt_topic.c_str();
-    native.session.last_will.msg = config.lwt_payload.c_str();
+    native.network.disable_auto_reconnect = !mapped.auto_reconnect;
+    native.outbox.limit = mapped.outbox_capacity_bytes;
+    native.session.last_will.topic = mapped.lwt_topic.c_str();
+    native.session.last_will.msg = mapped.lwt_payload.c_str();
     native.session.last_will.qos = 1;
     native.session.last_will.retain = true;
 
@@ -78,5 +83,34 @@ EnqueueResult EspMqttPort::enqueue(const PublishRequest& request)
                                                    request.payload.size(), 1, request.retain, true);
     return {message_id == -2 ? PublishResult::QueueFull : message_id < 0 ? PublishResult::Stopped : PublishResult::Accepted,
             message_id > 0 ? message_id : 0};
+}
+
+struct EspMqttWorker::State {
+    TaskHandle_t task = nullptr;
+    Client* client = nullptr;
+};
+
+namespace {
+void worker_entry(void* argument)
+{
+    auto& state = *static_cast<EspMqttWorker::State*>(argument);
+    for (;;) {
+        state.client->run(static_cast<uint64_t>(esp_timer_get_time() / 1000));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    }
+}
+}
+
+EspMqttWorker::EspMqttWorker() : state_(new State) {}
+EspMqttWorker::~EspMqttWorker() { delete state_; }
+bool EspMqttWorker::start(Client& client)
+{
+    if (state_->task) return false;
+    state_->client = &client;
+    return xTaskCreate(worker_entry, "device_mqtt", 4096, state_, 5, &state_->task) == pdPASS;
+}
+void EspMqttWorker::wake()
+{
+    if (state_->task) xTaskNotifyGive(state_->task);
 }
 }

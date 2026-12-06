@@ -3,11 +3,19 @@
 #include <device_mqtt/types.hpp>
 
 #include <cstdint>
+#include <atomic>
+#include <array>
 #include <mutex>
 #include <utility>
 #include <vector>
 
 namespace device_mqtt {
+class WorkerWaker {
+public:
+    virtual ~WorkerWaker() = default;
+    virtual void wake() = 0;
+};
+
 class MqttPort {
 public:
     class Listener {
@@ -28,6 +36,7 @@ public:
 class Client final : private MqttPort::Listener {
 public:
     explicit Client(MqttPort& port);
+    Client(MqttPort& port, WorkerWaker& worker);
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
 
@@ -36,6 +45,8 @@ public:
     PublishResult publish(const PublishRequest& request);
     // Вызывается единственной задачей-владельцем MQTT-клиента.
     void poll(uint64_t now_ms);
+    // Вызывается только выделенной задачей-владельцем MQTT-порта.
+    void run(uint64_t now_ms);
     Diagnostics diagnostics() const;
 
 private:
@@ -52,7 +63,7 @@ private:
     static bool valid_string(const std::string& value, size_t maximum, bool empty_allowed = false);
     static bool valid_topic(const std::string& value);
     void add_notice(Notice notice);
-    void record_drop(Error error);
+    void wake_worker();
     void on_connected() override;
     void on_disconnected() override;
     void on_error(Error error) override;
@@ -60,16 +71,19 @@ private:
     void on_deleted(int message_id) override;
 
     MqttPort& port_;
+    WorkerWaker* worker_ = nullptr;
     mutable std::mutex mutex_;
-    mutable std::mutex diagnostics_mutex_;
     Diagnostics diagnostics_;
     Config config_{};
     std::vector<PublishRequest> requests_;
-    std::vector<Notice> notices_;
+    std::array<Notice, 16> notices_{};
+    size_t notice_count_ = 0;
     std::vector<std::pair<int, uint64_t>> inflight_;
     bool start_attempted_ = false;
+    bool start_pending_ = false;
     bool started_ = false;
-    bool notice_overflow_ = false;
+    std::atomic<bool> notice_overflow_{false};
+    std::atomic<int> latest_connection_{0};
 };
 
 class EspMqttPort final : public MqttPort {
@@ -82,6 +96,20 @@ public:
 
     StartResult start(const Config& config, Listener& listener) override;
     EnqueueResult enqueue(const PublishRequest& request) override;
+
+private:
+    State* state_;
+};
+
+class EspMqttWorker final : public WorkerWaker {
+public:
+    struct State;
+    EspMqttWorker();
+    ~EspMqttWorker() override;
+    EspMqttWorker(const EspMqttWorker&) = delete;
+    EspMqttWorker& operator=(const EspMqttWorker&) = delete;
+    bool start(Client& client);
+    void wake() override;
 
 private:
     State* state_;

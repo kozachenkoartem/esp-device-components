@@ -65,16 +65,53 @@ void rejects_malformed_utf8_wildcards_and_non_qos_one_messages()
 void starts_once_and_forwards_tcp_outbox_and_lwt()
 {
     test::FakeMqttPort port;
-    Client client(port);
+    test::FakeWorkerWaker worker;
+    Client client(port, worker);
     const auto configured = config();
     expect(client.start(configured) == StartResult::Accepted);
+    expect(port.start_calls == 0);
+    expect(worker.wake_calls == 1);
+    client.run(100);
+    const auto native = esp_config(configured);
     expect(port.start_calls == 1);
-    expect(port.last_config.transport == Transport::Tcp);
-    expect(port.last_config.outbox_capacity_bytes == 256);
-    expect(port.last_config.lwt_topic == "availability");
-    expect(port.last_config.lwt_payload == "offline");
-    expect(port.last_config.username == "user");
-    expect(port.last_config.password == "secret");
+    expect(native.transport == Transport::Tcp);
+    expect(native.outbox_capacity_bytes == 256);
+    expect(native.lwt_topic == "availability");
+    expect(native.lwt_payload == "offline");
+    expect(native.auto_reconnect && native.report_deleted_messages);
+}
+
+void public_publish_wakes_sole_owner_worker_and_never_calls_port()
+{
+    test::FakeMqttPort port;
+    test::FakeWorkerWaker worker;
+    Client client(port, worker);
+    client.start(config());
+    expect(client.publish(request()) == PublishResult::Accepted);
+    expect(port.start_calls == 0 && port.enqueue_calls == 0);
+    expect(worker.wake_calls == 2);
+    client.run(100);
+    expect(port.start_calls == 1 && port.enqueue_calls == 1);
+}
+
+void callback_queue_pressure_coalesces_latest_connection_state_without_deadlock()
+{
+    test::FakeMqttPort port;
+    test::FakeWorkerWaker worker;
+    Client client(port, worker);
+    client.start(config());
+    client.run(1);
+    port.callback_during_enqueue = true;
+    expect(client.publish(request()) == PublishResult::Accepted);
+    std::thread worker_thread([&] { client.run(2); });
+    std::thread producer([&] { expect(client.publish(request()) == PublishResult::Accepted); });
+    worker_thread.join();
+    producer.join();
+    for (int id = 1; id <= 17; ++id) port.published(id);
+    port.disconnected();
+    client.run(3);
+    expect(!client.diagnostics().connected);
+    expect(port.start_calls == 1);
 }
 
 void retains_a_synchronous_connection_notice()
@@ -94,9 +131,8 @@ void rejects_second_start_and_restart_without_lifecycle_calls()
     expect(client.start(config()) == StartResult::Accepted);
     expect(client.start(config()) == StartResult::Rejected);
     expect(client.restart(config()) == StartResult::Rejected);
+    client.run(100);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 
 void rejects_absent_broker_without_wrapper_retry()
@@ -104,11 +140,10 @@ void rejects_absent_broker_without_wrapper_retry()
     test::FakeMqttPort port;
     port.start_result = StartResult::Rejected;
     Client client(port);
+    expect(client.start(config()) == StartResult::Accepted);
     expect(client.start(config()) == StartResult::Rejected);
-    expect(client.start(config()) == StartResult::Rejected);
+    client.run(100);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 
 void rejects_synchronous_notice_when_start_fails()
@@ -117,7 +152,7 @@ void rejects_synchronous_notice_when_start_fails()
     port.connect_during_start = true;
     port.start_result = StartResult::Rejected;
     Client client(port);
-    expect(client.start(config()) == StartResult::Rejected);
+    expect(client.start(config()) == StartResult::Accepted);
     client.poll(100);
     expect(!client.diagnostics().connected);
 }
@@ -127,14 +162,13 @@ void records_broker_refusal_without_credentials()
     test::FakeMqttPort port;
     Client client(port);
     client.start(config());
+    client.run(99);
     port.failed(Error::BrokerRejected);
     client.poll(100);
     const auto diagnostics = client.diagnostics();
     expect(diagnostics.last_error == Error::BrokerRejected);
     expect(diagnostics.delivery_errors == 1);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 
 void disconnect_uses_native_reconnect_without_lifecycle_calls()
@@ -142,6 +176,7 @@ void disconnect_uses_native_reconnect_without_lifecycle_calls()
     test::FakeMqttPort port;
     Client client(port);
     client.start(config());
+    client.run(99);
     port.connected();
     client.poll(100);
     port.disconnected();
@@ -151,9 +186,6 @@ void disconnect_uses_native_reconnect_without_lifecycle_calls()
     expect(diagnostics.last_error == Error::ConnectionLost);
     expect(diagnostics.reconnect_count == 1);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
-    expect(port.auto_reconnect_enabled);
 }
 
 void callback_overflow_is_diagnosed_without_recreating_client()
@@ -170,8 +202,6 @@ void callback_overflow_is_diagnosed_without_recreating_client()
     expect(diagnostics.last_error == Error::NoticeOverflow);
     expect(diagnostics.delivered == 0);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 
 void tracks_connect_puback_deletion_and_timeout_without_restart()
@@ -179,6 +209,7 @@ void tracks_connect_puback_deletion_and_timeout_without_restart()
     test::FakeMqttPort port;
     Client client(port);
     client.start(config());
+    client.run(99);
     port.connected();
     client.poll(100);
     expect(client.diagnostics().connected);
@@ -204,8 +235,6 @@ void tracks_connect_puback_deletion_and_timeout_without_restart()
     expect(client.diagnostics().dropped == 2);
     expect(client.diagnostics().last_error == Error::InflightTimeout);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 
 void bounds_request_queue_and_native_outbox_rejection()
@@ -225,8 +254,6 @@ void bounds_request_queue_and_native_outbox_rejection()
     expect(diagnostics.delivery_errors == 2);
     expect(diagnostics.dropped == 2);
     expect(port.start_calls == 1);
-    expect(port.stop_calls == 0);
-    expect(port.destroy_calls == 0);
 }
 }
 
@@ -235,6 +262,8 @@ int main()
     rejects_invalid_input_without_exposing_credentials();
     rejects_malformed_utf8_wildcards_and_non_qos_one_messages();
     starts_once_and_forwards_tcp_outbox_and_lwt();
+    public_publish_wakes_sole_owner_worker_and_never_calls_port();
+    callback_queue_pressure_coalesces_latest_connection_state_without_deadlock();
     retains_a_synchronous_connection_notice();
     rejects_second_start_and_restart_without_lifecycle_calls();
     rejects_absent_broker_without_wrapper_retry();

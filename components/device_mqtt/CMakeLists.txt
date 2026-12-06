@@ -1,4 +1,7 @@
 if(ESP_PLATFORM)
+    if(NOT CONFIG_MQTT_REPORT_DELETED_MESSAGES)
+        message(FATAL_ERROR "device_mqtt requires CONFIG_MQTT_REPORT_DELETED_MESSAGES")
+    endif()
     idf_component_register(SRCS "src/client.cpp" "src/esp_mqtt_port.cpp" INCLUDE_DIRS "include" REQUIRES mqtt)
     target_compile_features(${COMPONENT_LIB} INTERFACE cxx_std_17)
 else()

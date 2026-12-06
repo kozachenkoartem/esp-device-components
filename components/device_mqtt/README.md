@@ -19,6 +19,11 @@ publish queue, and expire in-flight messages. QoS is always 1. A PUBACK proves
 broker receipt, not exactly-once or downstream persistence; consumers should
 deduplicate event IDs and recover missing history using REST.
 
+ESP builds require `CONFIG_MQTT_REPORT_DELETED_MESSAGES`; deleted native outbox
+entries are reported as delivery failures. `EspMqttWorker` is the dedicated
+FreeRTOS owner of `Client::run()` and the MQTT port. Host tests use the
+`WorkerWaker` seam and call `run()` deterministically.
+
 The native outbox and in-flight tracking are bounded and lossy. Queue pressure,
 outbox deletion, and timeout increment diagnostics; no offline queue is
 persisted. The retained QoS 1 LWT is configured from boot settings. MQTT uses
