@@ -104,6 +104,20 @@ public:
         return StreamResult::Ok;
     }
 
+    StreamResult subscribe_current(const std::shared_ptr<Observer>& subscriber)
+    {
+        if (!subscriber) return StreamResult::Unavailable;
+        std::unique_lock<std::mutex> operation(operation_mutex_);
+        Page page;
+        if (store_.read_after({}, Store::kRecordCapacity, &page) != Result::Ok) return StreamResult::Unavailable;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (subscriber_.lock()) return StreamResult::Busy;
+        subscriber_ = subscriber;
+        subscriber_after_ = page.next_after;
+        ++subscription_generation_;
+        return StreamResult::Ok;
+    }
+
     void unsubscribe(const std::shared_ptr<Observer>& subscriber)
     {
         if (!subscriber) return;

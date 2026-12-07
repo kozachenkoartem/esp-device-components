@@ -4,7 +4,9 @@
 
 #include <cstdlib>
 #include <chrono>
+#include <condition_variable>
 #include <future>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -152,8 +154,27 @@ void discards_an_extracted_puback_when_callback_overflow_follows_validation()
     client.publish(request());
     client.run(3);
     port.published(7);
-    worker.after_validation = [&] { port.published(8); };
+    std::mutex barrier_mutex;
+    std::condition_variable barrier;
+    bool validation_reached = false;
+    bool callback_complete = false;
+    worker.after_validation = [&] {
+        std::unique_lock<std::mutex> lock(barrier_mutex);
+        validation_reached = true;
+        barrier.notify_all();
+        barrier.wait(lock, [&] { return callback_complete; });
+    };
+    std::thread callback([&] {
+        std::unique_lock<std::mutex> lock(barrier_mutex);
+        barrier.wait(lock, [&] { return validation_reached; });
+        lock.unlock();
+        port.published(8);
+        lock.lock();
+        callback_complete = true;
+        barrier.notify_all();
+    });
     client.run(4);
+    callback.join();
     expect(client.diagnostics().notice_overflows == 1);
     expect(client.diagnostics().delivered == 0);
     client.run(5);
