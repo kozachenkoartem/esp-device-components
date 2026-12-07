@@ -46,6 +46,7 @@ public:
     StartResult start(const Config& config);
     StartResult restart(const Config& config);
     PublishResult publish(const PublishRequest& request);
+    Completion completion(uint32_t correlation) const;
     // Вызывается единственной задачей-владельцем MQTT-клиента.
     void poll(uint64_t now_ms);
     // Вызывается только выделенной задачей-владельцем MQTT-порта.
@@ -59,6 +60,11 @@ private:
         Error error = Error::None;
         int message_id = 0;
     };
+    struct Inflight {
+        int message_id;
+        uint64_t started_at;
+        uint32_t correlation;
+    };
 
     static bool valid(const Config& config);
     static bool valid(const PublishRequest& request);
@@ -67,6 +73,7 @@ private:
     static bool valid_topic(const std::string& value);
     void add_notice(Notice notice);
     void wake_worker();
+    void set_completion(uint32_t correlation, Completion completion);
     void on_connected() override;
     void on_disconnected() override;
     void on_error(Error error) override;
@@ -81,7 +88,8 @@ private:
     std::vector<PublishRequest> requests_;
     std::array<Notice, 16> notices_{};
     size_t notice_count_ = 0;
-    std::vector<std::pair<int, uint64_t>> inflight_;
+    std::vector<Inflight> inflight_;
+    std::array<std::pair<uint32_t, Completion>, 16> completions_{};
     bool start_attempted_ = false;
     bool start_pending_ = false;
     bool started_ = false;

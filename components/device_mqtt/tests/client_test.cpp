@@ -311,6 +311,30 @@ void counts_each_connected_callback_even_when_the_latest_state_is_connected()
     expect(client.diagnostics().connection_generation == generation + 1);
 }
 
+void tracks_each_publication_completion_by_its_correlation()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
+    client.run(99);
+    port.connected();
+    client.poll(100);
+    auto availability = request();
+    availability.correlation = 31;
+    auto state = request();
+    state.correlation = 32;
+    expect(client.publish(availability) == PublishResult::Accepted);
+    expect(client.publish(state) == PublishResult::Accepted);
+    client.poll(101);
+    port.published(7);
+    client.poll(102);
+    expect(client.completion(31) == Completion::Delivered);
+    expect(client.completion(32) == Completion::Pending);
+    port.deleted(8);
+    client.poll(103);
+    expect(client.completion(32) == Completion::Dropped);
+}
+
 void callback_overflow_is_diagnosed_without_recreating_client()
 {
     test::FakeMqttPort port;
@@ -397,6 +421,7 @@ int main()
     records_broker_refusal_without_credentials();
     disconnect_uses_native_reconnect_without_lifecycle_calls();
     counts_each_connected_callback_even_when_the_latest_state_is_connected();
+    tracks_each_publication_completion_by_its_correlation();
     callback_overflow_is_diagnosed_without_recreating_client();
     tracks_connect_puback_deletion_and_timeout_without_restart();
     bounds_request_queue_and_native_outbox_rejection();

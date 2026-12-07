@@ -8,6 +8,7 @@ namespace device_mqtt {
 enum class Error { None, InvalidConfiguration, ClientRejected, BrokerRejected, ConnectionLost, NoticeOverflow, OutboxDeleted, InflightTimeout };
 enum class StartResult { Accepted, Invalid, Rejected };
 enum class PublishResult { Accepted, Invalid, QueueFull, Stopped };
+enum class Completion { Unknown, Pending, Delivered, Dropped };
 enum class Transport { Tcp };
 
 struct Config {
@@ -35,6 +36,7 @@ struct PublishRequest {
     std::string payload;
     bool retain;
     uint8_t qos;
+    uint32_t correlation = 0;
 };
 
 struct Diagnostics {

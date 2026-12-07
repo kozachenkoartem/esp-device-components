@@ -45,9 +45,19 @@ PublishResult Client::publish(const PublishRequest& request)
             return PublishResult::QueueFull;
         }
         requests_.push_back(request);
+        set_completion(request.correlation, Completion::Pending);
     }
     wake_worker();
     return PublishResult::Accepted;
+}
+
+Completion Client::completion(uint32_t correlation) const
+{
+    if (!correlation) return Completion::Unknown;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : completions_)
+        if (entry.first == correlation) return entry.second;
+    return Completion::Unknown;
 }
 
 void Client::poll(uint64_t now_ms) { run(now_ms); }
@@ -101,20 +111,23 @@ void Client::run(uint64_t now_ms)
         if (!stale_notices) {
             const auto diagnostics = diagnostics_;
             const auto inflight = inflight_;
+            const auto completions = completions_;
             for (size_t index = 0; index < notice_count; ++index) {
                 const auto& notice = notices[index];
                 if (notice.type == NoticeType::Error) { diagnostics_.last_error = notice.error; ++diagnostics_.delivery_errors; }
                 if (notice.type == NoticeType::Published || notice.type == NoticeType::Deleted) {
-                    const auto it = std::find_if(inflight_.begin(), inflight_.end(), [&](const auto& entry) { return entry.first == notice.message_id; });
+                    const auto it = std::find_if(inflight_.begin(), inflight_.end(), [&](const auto& entry) { return entry.message_id == notice.message_id; });
                     if (it == inflight_.end()) continue;
+                    const auto correlation = it->correlation;
                     inflight_.erase(it);
-                    if (notice.type == NoticeType::Published) ++diagnostics_.delivered;
-                    else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::OutboxDeleted; }
+                    if (notice.type == NoticeType::Published) { ++diagnostics_.delivered; set_completion(correlation, Completion::Delivered); }
+                    else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::OutboxDeleted; set_completion(correlation, Completion::Dropped); }
                 }
             }
             if (notice_epoch != notice_epoch_.load()) {
                 diagnostics_ = diagnostics;
                 inflight_ = inflight;
+                completions_ = completions;
                 discard_stale_notices();
             }
         }
@@ -126,16 +139,17 @@ void Client::run(uint64_t now_ms)
     }
     for (const auto& request : requests) {
         bool enqueue = false;
-        { std::lock_guard<std::mutex> lock(mutex_); enqueue = started_ && inflight_.size() < config_.inflight_capacity; if (!enqueue) { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; } }
+        { std::lock_guard<std::mutex> lock(mutex_); enqueue = started_ && inflight_.size() < config_.inflight_capacity; if (!enqueue) { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; set_completion(request.correlation, Completion::Dropped); } }
         if (!enqueue) continue;
         const auto result = port_.enqueue(request);
         std::lock_guard<std::mutex> lock(mutex_);
-        if (result.result == PublishResult::Accepted && result.message_id > 0) inflight_.push_back({result.message_id, now_ms});
-        else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; }
+        if (result.result == PublishResult::Accepted && result.message_id > 0) inflight_.push_back({result.message_id, now_ms, request.correlation});
+        else { ++diagnostics_.delivery_errors; ++diagnostics_.dropped; set_completion(request.correlation, Completion::Dropped); }
     }
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = inflight_.begin(); it != inflight_.end();) {
-        if (now_ms - it->second >= static_cast<uint64_t>(config_.inflight_timeout_seconds) * 1000) {
+        if (now_ms - it->started_at >= static_cast<uint64_t>(config_.inflight_timeout_seconds) * 1000) {
+            set_completion(it->correlation, Completion::Dropped);
             it = inflight_.erase(it); ++diagnostics_.delivery_errors; ++diagnostics_.dropped; diagnostics_.last_error = Error::InflightTimeout;
         } else ++it;
     }
@@ -149,6 +163,17 @@ bool Client::valid(const Config& c) { return valid_string(c.host,255) && c.port 
 bool Client::valid(const PublishRequest& r) { return r.qos == 1 && valid_topic(r.topic) && valid_string(r.payload,1024); }
 void Client::add_notice(Notice notice) { if (!mutex_.try_lock()) { notice_epoch_.fetch_add(1); notice_overflow_ = true; wake_worker(); return; } if (notice_count_ == notices_.size()) { ++notice_epoch_; notice_overflow_ = true; notice_count_ = 0; } else notices_[notice_count_++] = notice; mutex_.unlock(); wake_worker(); }
 void Client::wake_worker() { worker_->wake(); }
+void Client::set_completion(uint32_t correlation, Completion completion)
+{
+    if (!correlation) return;
+    for (auto& entry : completions_) {
+        if (entry.first == correlation || entry.first == 0) {
+            entry = {correlation, completion};
+            return;
+        }
+    }
+    completions_[correlation % completions_.size()] = {correlation, completion};
+}
 void Client::on_connected() { ++connection_generation_; latest_connection_ = 1; add_notice({NoticeType::Connected}); }
 void Client::on_disconnected() { latest_connection_ = 2; add_notice({NoticeType::Disconnected}); }
 void Client::on_error(Error e) { add_notice({NoticeType::Error, e}); }
