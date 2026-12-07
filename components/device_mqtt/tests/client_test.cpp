@@ -328,11 +328,31 @@ void tracks_each_publication_completion_by_its_correlation()
     client.poll(101);
     port.published(7);
     client.poll(102);
-    expect(client.completion(31) == Completion::Delivered);
-    expect(client.completion(32) == Completion::Pending);
+    expect(client.consume_completion(31) == Completion::Delivered);
+    expect(client.consume_completion(32) == Completion::Pending);
     port.deleted(8);
     client.poll(103);
-    expect(client.completion(32) == Completion::Dropped);
+    expect(client.consume_completion(32) == Completion::Dropped);
+    expect(client.consume_completion(32) == Completion::Unknown);
+}
+
+void applies_backpressure_until_a_tracked_completion_is_released()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    auto configured = config();
+    configured.queue_capacity = 32;
+    client.start(configured);
+    for (uint32_t correlation = 1; correlation <= 16; ++correlation) {
+        auto tracked = request();
+        tracked.correlation = correlation;
+        expect(client.publish(tracked) == PublishResult::Accepted);
+    }
+    auto blocked = request();
+    blocked.correlation = 17;
+    expect(client.publish(blocked) == PublishResult::TrackingFull);
+    client.release_completion(1);
+    expect(client.publish(blocked) == PublishResult::Accepted);
 }
 
 void callback_overflow_is_diagnosed_without_recreating_client()
@@ -422,6 +442,7 @@ int main()
     disconnect_uses_native_reconnect_without_lifecycle_calls();
     counts_each_connected_callback_even_when_the_latest_state_is_connected();
     tracks_each_publication_completion_by_its_correlation();
+    applies_backpressure_until_a_tracked_completion_is_released();
     callback_overflow_is_diagnosed_without_recreating_client();
     tracks_connect_puback_deletion_and_timeout_without_restart();
     bounds_request_queue_and_native_outbox_rejection();

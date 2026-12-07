@@ -7,7 +7,7 @@
 namespace device_mqtt {
 enum class Error { None, InvalidConfiguration, ClientRejected, BrokerRejected, ConnectionLost, NoticeOverflow, OutboxDeleted, InflightTimeout };
 enum class StartResult { Accepted, Invalid, Rejected };
-enum class PublishResult { Accepted, Invalid, QueueFull, Stopped };
+enum class PublishResult { Accepted, Invalid, QueueFull, TrackingFull, Stopped };
 enum class Completion { Unknown, Pending, Delivered, Dropped };
 enum class Transport { Tcp };
 

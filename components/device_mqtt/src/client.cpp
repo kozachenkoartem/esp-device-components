@@ -44,20 +44,38 @@ PublishResult Client::publish(const PublishRequest& request)
             diagnostics_.last_error = Error::ClientRejected;
             return PublishResult::QueueFull;
         }
+        if (!reserve_completion(request.correlation)) return PublishResult::TrackingFull;
         requests_.push_back(request);
-        set_completion(request.correlation, Completion::Pending);
     }
     wake_worker();
     return PublishResult::Accepted;
 }
 
-Completion Client::completion(uint32_t correlation) const
+Completion Client::consume_completion(uint32_t correlation)
 {
     if (!correlation) return Completion::Unknown;
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& entry : completions_)
-        if (entry.first == correlation) return entry.second;
+    for (auto& entry : completions_) {
+        if (entry.first != correlation) continue;
+        if (entry.second == Completion::Delivered || entry.second == Completion::Dropped) {
+            const auto completion = entry.second;
+            entry = {};
+            return completion;
+        }
+        return entry.second;
+    }
     return Completion::Unknown;
+}
+
+void Client::release_completion(uint32_t correlation)
+{
+    if (!correlation) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : completions_)
+        if (entry.first == correlation) {
+            entry = {};
+            return;
+        }
 }
 
 void Client::poll(uint64_t now_ms) { run(now_ms); }
@@ -163,16 +181,27 @@ bool Client::valid(const Config& c) { return valid_string(c.host,255) && c.port 
 bool Client::valid(const PublishRequest& r) { return r.qos == 1 && valid_topic(r.topic) && valid_string(r.payload,1024); }
 void Client::add_notice(Notice notice) { if (!mutex_.try_lock()) { notice_epoch_.fetch_add(1); notice_overflow_ = true; wake_worker(); return; } if (notice_count_ == notices_.size()) { ++notice_epoch_; notice_overflow_ = true; notice_count_ = 0; } else notices_[notice_count_++] = notice; mutex_.unlock(); wake_worker(); }
 void Client::wake_worker() { worker_->wake(); }
+bool Client::reserve_completion(uint32_t correlation)
+{
+    if (!correlation) return true;
+    for (auto& entry : completions_) {
+        if (entry.first == correlation) return false;
+        if (entry.first == 0) {
+            entry = {correlation, Completion::Pending};
+            return true;
+        }
+    }
+    return false;
+}
+
 void Client::set_completion(uint32_t correlation, Completion completion)
 {
     if (!correlation) return;
-    for (auto& entry : completions_) {
-        if (entry.first == correlation || entry.first == 0) {
-            entry = {correlation, completion};
+    for (auto& entry : completions_)
+        if (entry.first == correlation) {
+            entry.second = completion;
             return;
         }
-    }
-    completions_[correlation % completions_.size()] = {correlation, completion};
 }
 void Client::on_connected() { ++connection_generation_; latest_connection_ = 1; add_notice({NoticeType::Connected}); }
 void Client::on_disconnected() { latest_connection_ = 2; add_notice({NoticeType::Disconnected}); }

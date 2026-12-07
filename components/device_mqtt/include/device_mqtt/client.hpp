@@ -46,7 +46,8 @@ public:
     StartResult start(const Config& config);
     StartResult restart(const Config& config);
     PublishResult publish(const PublishRequest& request);
-    Completion completion(uint32_t correlation) const;
+    Completion consume_completion(uint32_t correlation);
+    void release_completion(uint32_t correlation);
     // Вызывается единственной задачей-владельцем MQTT-клиента.
     void poll(uint64_t now_ms);
     // Вызывается только выделенной задачей-владельцем MQTT-порта.
@@ -73,6 +74,7 @@ private:
     static bool valid_topic(const std::string& value);
     void add_notice(Notice notice);
     void wake_worker();
+    bool reserve_completion(uint32_t correlation);
     void set_completion(uint32_t correlation, Completion completion);
     void on_connected() override;
     void on_disconnected() override;
