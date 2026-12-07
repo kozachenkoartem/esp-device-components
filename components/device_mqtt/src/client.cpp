@@ -97,6 +97,7 @@ void Client::run(uint64_t now_ms)
         if (stale_notices) discard_stale_notices();
         if (latest_connection == 1) { connection_seen_ = true; diagnostics_.connected = true; }
         if (latest_connection == 2) { connection_seen_ = true; diagnostics_.connected = false; diagnostics_.last_error = Error::ConnectionLost; ++diagnostics_.reconnect_count; }
+        diagnostics_.connection_generation = connection_generation_.load();
         if (!stale_notices) {
             const auto diagnostics = diagnostics_;
             const auto inflight = inflight_;
@@ -148,7 +149,7 @@ bool Client::valid(const Config& c) { return valid_string(c.host,255) && c.port 
 bool Client::valid(const PublishRequest& r) { return r.qos == 1 && valid_topic(r.topic) && valid_string(r.payload,1024); }
 void Client::add_notice(Notice notice) { if (!mutex_.try_lock()) { notice_epoch_.fetch_add(1); notice_overflow_ = true; wake_worker(); return; } if (notice_count_ == notices_.size()) { ++notice_epoch_; notice_overflow_ = true; notice_count_ = 0; } else notices_[notice_count_++] = notice; mutex_.unlock(); wake_worker(); }
 void Client::wake_worker() { worker_->wake(); }
-void Client::on_connected() { latest_connection_ = 1; add_notice({NoticeType::Connected}); }
+void Client::on_connected() { ++connection_generation_; latest_connection_ = 1; add_notice({NoticeType::Connected}); }
 void Client::on_disconnected() { latest_connection_ = 2; add_notice({NoticeType::Disconnected}); }
 void Client::on_error(Error e) { add_notice({NoticeType::Error, e}); }
 void Client::on_published(int id) { add_notice({NoticeType::Published, Error::None, id}); }

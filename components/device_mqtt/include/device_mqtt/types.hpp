@@ -46,5 +46,6 @@ struct Diagnostics {
     uint32_t notice_overflows = 0;
     uint32_t delivered = 0;
     uint32_t dropped = 0;
+    uint64_t connection_generation = 0;
 };
 }

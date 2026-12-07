@@ -88,6 +88,7 @@ private:
     bool connection_seen_ = false;
     std::atomic<bool> notice_overflow_{false};
     std::atomic<uint64_t> notice_epoch_{0};
+    std::atomic<uint64_t> connection_generation_{0};
     std::atomic<int> latest_connection_{0};
 };
 

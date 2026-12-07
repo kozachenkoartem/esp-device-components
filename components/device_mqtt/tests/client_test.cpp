@@ -296,6 +296,21 @@ void disconnect_uses_native_reconnect_without_lifecycle_calls()
     expect(port.start_calls == 1);
 }
 
+void counts_each_connected_callback_even_when_the_latest_state_is_connected()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    client.start(config());
+    client.run(99);
+    port.connected();
+    client.poll(100);
+    const auto generation = client.diagnostics().connection_generation;
+    port.disconnected();
+    port.connected();
+    client.poll(101);
+    expect(client.diagnostics().connection_generation == generation + 1);
+}
+
 void callback_overflow_is_diagnosed_without_recreating_client()
 {
     test::FakeMqttPort port;
@@ -381,6 +396,7 @@ int main()
     rejects_synchronous_notice_when_start_fails();
     records_broker_refusal_without_credentials();
     disconnect_uses_native_reconnect_without_lifecycle_calls();
+    counts_each_connected_callback_even_when_the_latest_state_is_connected();
     callback_overflow_is_diagnosed_without_recreating_client();
     tracks_connect_puback_deletion_and_timeout_without_restart();
     bounds_request_queue_and_native_outbox_rejection();
