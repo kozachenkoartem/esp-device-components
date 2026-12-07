@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [event_journal, device_time, device_network, device_auth, device_ota, device_storage, device_tls, device_web]
+        component: [event_journal, device_time, device_network, device_auth, device_ota, device_storage, device_tls, device_web, device_mqtt]
         build_type: [Debug, Release]
     steps:
       - name: Check out repository
