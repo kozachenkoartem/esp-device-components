@@ -32,3 +32,11 @@ persisted. The retained QoS 1 LWT is configured from boot settings. MQTT uses
 unencrypted TCP for a trusted LAN and does not provide TLS or certificate
 validation. Credentials are accepted only as configuration and are never
 returned by diagnostics or logged by this component.
+
+This component is publish-only: it registers no subscription or control
+callback. Its application must define a per-device topic prefix, broker ACL,
+and recovery path. A QoS 1 PUBACK proves only broker receipt, so consumers must
+deduplicate stable application event IDs and obtain missed history from the
+application's authoritative event API. Runtime configuration remains immutable
+for the active client; persist a validated replacement and restart safely to
+apply it.
