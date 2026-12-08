@@ -11,7 +11,8 @@ constexpr Route kRoutes[] = {
     {"/api/network/ap-password", HTTP_POST}, {"/api/maintenance", HTTP_GET},
     {"/api/maintenance", HTTP_POST}, {"/api/maintenance", HTTP_DELETE}, {"/api/ota", HTTP_GET},
     {"/api/ota/baseline", HTTP_POST}, {"/api/ota/upload", HTTP_POST}, {"/api/device/events", HTTP_GET},
-    {"/device/extension.js", HTTP_GET}
+    {"/device/extension.js", HTTP_GET}, {"/api/time", HTTP_GET}, {"/api/time", HTTP_POST},
+    {"/api/mqtt", HTTP_GET}, {"/api/mqtt", HTTP_POST}
 };
 static_assert(sizeof(kRoutes) / sizeof(kRoutes[0]) == Management::kRouteCount);
 
@@ -88,6 +89,7 @@ esp_err_t Management::handle(httpd_req_t* request)
         return json_response(request, "403 Forbidden", "{\"error\":\"Cross-origin request denied\"}");
     const auto access = auth_.authorize(request, mutation, false, port_.now_ms());
     if (access != device_auth::AuthResult::Ok) return auth_.reject_access(request, access);
+    if (SettingsHttp::handles(path)) return settings_.handle(request, path);
     if (path == "/api/status" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.status_json());
     if (path == "/api/ota" && request->method == HTTP_GET) return json_response(request, "200 OK", port_.ota_status_json());
     if (path == "/api/device/events" && request->method == HTTP_GET) {

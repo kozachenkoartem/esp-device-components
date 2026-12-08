@@ -20,6 +20,7 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
   const calls = [];
   let expired = false;
   let networkResult = null;
+  let mqttRestart = false;
   let networkStatus = {state: 'connected', message: 'Connected to the local network', ssid: 'home', sta_ip: '192.0.2.1', hostname: 'device', ap_active: false, ap_ssid: '', ap_ip: '', recovery: false, trial: false, ap_closing: false, maintenance: false, maintenance_entering: false, last_trial: '', network_command: networkResult};
   let statusFailure = false;
   let wifiResponseFailure = false;
@@ -68,6 +69,7 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
     else if (path === '/api/network/recovery') body = {command_id: 42};
     else if (path === '/api/maintenance') body = {command_id: 43};
     else if (path === '/api/ota') body = {status: 'idle', version: 'test'};
+    else if (path === '/api/mqtt' && options.method === 'POST' && mqttRestart) { status = 202; body = {reboot_required:true}; }
     else if (path.startsWith('/api/device/events')) body = {events: [
       {id:'1:1',event_code:0x0203,reason_code:4,elapsed_ms:'2500',timestamp_ms:null},
       {id:'1:2',event_code:0x8001,slot:0,subject:'<img src=x onerror=alert(1)>',timestamp_ms:1700000000000},
@@ -75,11 +77,11 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
       {id:'1:4',event_code:0x0104,reason_code:9,timestamp_ms:null},
       {id:'1:5',event_code:0x0104,reason_code:0,timestamp_ms:null},
       {id:'1:6',event_code:0x0202,elapsed_ms:null,timestamp_ms:null}], next_after:'1:6', has_more:false};
-    return {ok: status === 200, status, json: async () => body};
+    return {ok: status >= 200 && status < 300, status, json: async () => body};
   };
   const context = vm.createContext({document, fetch, XMLHttpRequest, setTimeout: callback => { timers.push(callback); return timers.length; }, clearTimeout: () => {}, console, deviceExtension: extension});
   vm.runInContext(source, context);
-  return {nodes, calls, expire: () => { expired = true; }, networkResult: value => { networkResult = value; }, networkStatus: value => { networkStatus = value; }, xhr: () => lastXhr,
+  return {nodes, calls, expire: () => { expired = true; }, networkResult: value => { networkResult = value; }, networkStatus: value => { networkStatus = value; }, mqttRestart: () => { mqttRestart = true; }, xhr: () => lastXhr,
           deferJournal: () => { deferredJournal = true; }, releaseJournal: () => releaseJournal(), deferSession: () => { deferredSession = true; }, releaseSession: () => releaseSession(), deferLogin: () => { deferredLogin = true; }, releaseLogin: () => releaseLogin(), failNextStatus: () => { statusFailure = true; }, failWifiResponse: () => { wifiResponseFailure = true; }, failWifiStatus: status => { wifiResponseStatus = status; }, deferWifi: () => { deferredWifi = true; }, releaseWifi: () => releaseWifi(), runTimer: async () => { await timers.shift()?.(); }};
 }
 
@@ -109,6 +111,20 @@ browser.nodes.get('username').value = 'operator';
 browser.nodes.get('password').value = 'password';
 await browser.nodes.get('login').onsubmit({preventDefault() {}});
 assert.equal(browser.nodes.get('portal').hidden, false, 'menu appears after login');
+browser.networkStatus({state:'connected', ssid:'home', rssi_dbm:-55});
+await browser.nodes.get('refresh').onclick();
+assert.match(browser.nodes.get('networkStatus').textContent, /Signal: -55 dBm/);
+browser.networkStatus({state:'connected', ssid:'home', rssi_dbm:null});
+await browser.nodes.get('refresh').onclick();
+assert.doesNotMatch(browser.nodes.get('networkStatus').textContent, /Signal:/);
+browser.mqttRestart();
+browser.nodes.get('mqttHost').value='new-broker';
+browser.nodes.get('mqttPassword').value='secret';
+browser.nodes.get('mqttPassword').oninput();
+await browser.nodes.get('mqttForm').onsubmit({preventDefault(){}});
+assert.match(browser.nodes.get('message').textContent, /reboot required/i);
+assert.equal(browser.nodes.get('mqttHost').value,'new-broker','pending settings remain visible until reboot');
+assert.equal(browser.nodes.get('mqttPassword').value,'','password is cleared after save');
 await browser.nodes.get('recovery').onclick();
 assert.match(browser.nodes.get('message').textContent, /queued/, 'a queued command is not reported as completed');
 browser.networkResult({id:42,result:'queued'});

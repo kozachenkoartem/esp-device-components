@@ -4,6 +4,7 @@
 #include "device_web/network_http.hpp"
 #include "device_web/ota_upload.hpp"
 #include "device_web/journal.hpp"
+#include "device_web/settings_http.hpp"
 #include <array>
 #include <memory>
 #include <string_view>
@@ -27,13 +28,15 @@ struct ManagementConfig {
     JournalPort* journal = nullptr;
     std::vector<uint16_t> journal_subject_allowlist;
     std::string_view extension_script;
+    TimePort* time = nullptr;
+    MqttPort* mqtt = nullptr;
 };
 
 class Management {
 public:
-    static constexpr size_t kRouteCount = 19;
+    static constexpr size_t kRouteCount = 23;
     Management(AuthHttp& auth, NetworkHttp& network, ManagementPort& port, ManagementConfig config)
-        : auth_(auth), network_(network), port_(port), config_(config) {}
+        : auth_(auth), network_(network), port_(port), config_(config), settings_({config.max_body_size}, config.time, config.mqtt) {}
     Management(const Management&) = delete;
     Management& operator=(const Management&) = delete;
     esp_err_t register_routes(httpd_handle_t server);
@@ -45,6 +48,7 @@ private:
     NetworkHttp& network_;
     ManagementPort& port_;
     ManagementConfig config_;
+    SettingsHttp settings_;
     httpd_handle_t server_ = nullptr;
     std::array<bool, kRouteCount> registered_{};
 };

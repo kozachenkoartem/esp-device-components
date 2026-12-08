@@ -12,7 +12,7 @@ struct wifi_config_t {
     struct { uint8_t ssid[32]{}; uint8_t password[64]{}; uint8_t ssid_len = 0; uint8_t max_connection = 0; int authmode = 0; } ap;
     struct { uint8_t ssid[32]{}; uint8_t password[64]{}; } sta;
 };
-struct wifi_ap_record_t { uint8_t bssid[6]{}; };
+struct wifi_ap_record_t { uint8_t bssid[6]{}; int8_t rssi = 0; };
 struct wifi_event_sta_connected_t { uint8_t ssid[32]{}; uint8_t ssid_len = 0; uint8_t bssid[6]{}; };
 struct wifi_event_sta_disconnected_t { uint8_t ssid[32]{}; uint8_t ssid_len = 0; uint8_t bssid[6]{}; };
 esp_err_t esp_wifi_init(const wifi_init_config_t*);

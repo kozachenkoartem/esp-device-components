@@ -1,6 +1,7 @@
 #include "device_web/auth_http.hpp"
 #include "device_web/network_http.hpp"
 #include "device_web/management.hpp"
+#include "device_web/settings_http.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -50,6 +51,24 @@ struct Journal final : device_web::JournalPort {
     bool oversized = false;
     device_web::JournalResult result = device_web::JournalResult::Ok;
     device_web::JournalCursor last;
+};
+struct Time final : device_web::TimePort {
+    device_web::TimeStatus time_status() override { return {"pool.ntp.org", true, true, false, false, 1000, 2, 3}; }
+    device_web::TimeSaveResult save(const std::string& server) override { saved = server; return result; }
+    void finish_response(bool sent) override { ++finished; delivered = sent; }
+    std::string saved;
+    device_web::TimeSaveResult result = device_web::TimeSaveResult::Ok;
+    unsigned finished = 0;
+    bool delivered = true;
+};
+struct Mqtt final : device_web::MqttPort {
+    device_web::MqttStatus mqtt_status() override { return {true, "broker", 1883, "user", true, "home/gate", true, false, "none", 1, 2, 3}; }
+    device_web::MqttSaveResult save(const device_web::MqttUpdate& value) override { update = value; return result; }
+    void finish_response(bool sent) override { ++finished; delivered = sent; }
+    device_web::MqttUpdate update;
+    device_web::MqttSaveResult result = device_web::MqttSaveResult::Ok;
+    unsigned finished = 0;
+    bool delivered = true;
 };
 std::map<std::pair<std::string, httpd_method_t>, httpd_uri_t> routes;
 int registration_attempt = 0, fail_registration = 0, unregister_attempt = 0, fail_unregister = 0;
@@ -114,6 +133,40 @@ int main()
     const auto csrf_start = request.response.find("\"csrf\":\"");
     require(csrf_start != std::string::npos);
     const auto csrf = request.response.substr(csrf_start + 8, 64);
+    Time time;
+    Mqtt mqtt;
+    device_web::SettingsHttp settings({1024}, &time, &mqtt);
+    httpd_req_t missing;
+    missing.method = HTTP_GET;
+    device_web::SettingsHttp unavailable({1024}, nullptr, nullptr);
+    require(unavailable.handle(&missing, "/api/time") == ESP_OK && missing.status == "404 Not Found");
+    httpd_req_t time_save;
+    time_save.method = HTTP_POST; time_save.body = "{\"server\":\"time.local\"}"; time_save.content_len = time_save.body.size();
+    time_save.headers["Content-Type"] = "application/json";
+    time.result = device_web::TimeSaveResult::RestartRequired;
+    time_save.fail_send = true;
+    require(settings.handle(&time_save, "/api/time") == ESP_FAIL && time_save.status == "202 Accepted" &&
+            time.saved == "time.local" && time.finished == 1 && !time.delivered &&
+            time_save.response.find("\"reboot_required\":true") != std::string::npos);
+    httpd_req_t mqtt_save;
+    mqtt_save.method = HTTP_POST; mqtt_save.body = "{\"enabled\":\"true\",\"host\":\"broker\",\"port\":\"1883\",\"username\":\"user\",\"topic_prefix\":\"home/gate\"}";
+    mqtt_save.content_len = mqtt_save.body.size(); mqtt_save.headers["Content-Type"] = "application/json";
+    require(settings.handle(&mqtt_save, "/api/mqtt") == ESP_OK && mqtt_save.status == "200 OK" &&
+            !mqtt.update.password.has_value() && mqtt_save.response.find("\"password\":") == std::string::npos);
+    mqtt_save.position = 0; mqtt_save.body = "{\"enabled\":\"false\",\"host\":\"broker\",\"port\":\"1883\",\"username\":\"user\",\"password\":\"\",\"topic_prefix\":\"home/gate\"}";
+    mqtt_save.content_len = mqtt_save.body.size();
+    require(settings.handle(&mqtt_save, "/api/mqtt") == ESP_OK && mqtt.update.password && mqtt.update.password->empty());
+    mqtt.result = device_web::MqttSaveResult::RestartRequired;
+    mqtt_save.position = 0;
+    require(settings.handle(&mqtt_save, "/api/mqtt") == ESP_OK && mqtt_save.status == "202 Accepted" &&
+            mqtt_save.response.find("\"reboot_required\":true") != std::string::npos && mqtt.finished == 1);
+    httpd_req_t oversized;
+    oversized.method = HTTP_POST; oversized.content_len = 1025;
+    require(settings.handle(&oversized, "/api/time") == ESP_FAIL && oversized.status == "413 Payload Too Large" &&
+            oversized.response_headers["Connection"] == "close");
+    httpd_req_t truncated;
+    truncated.method = HTTP_POST; truncated.content_len = 20; truncated.body = "{";
+    require(settings.handle(&truncated, "/api/time") == ESP_FAIL && truncated.response_headers["Connection"] == "close");
     Network network;
     device_web::NetworkHttp network_http(handler, network, {1024, 1024});
     httpd_req_t wifi;
@@ -169,6 +222,11 @@ int main()
     auto route = routes.at({"/api/status", HTTP_GET});
     status.user_ctx = route.user_ctx;
     require(route.handler(&status) == ESP_OK && status.status == "200 OK" && status.response == "{\"status\":\"ready\"}");
+    auto time_route = routes.at({"/api/time", HTTP_GET});
+    httpd_req_t time_missing;
+    time_missing.method = HTTP_GET; time_missing.uri = "/api/time"; time_missing.user_ctx = time_route.user_ctx;
+    time_missing.headers["Cookie"] = cookie.substr(0, cookie.find(';'));
+    require(time_route.handler(&time_missing) == ESP_OK && time_missing.status == "404 Not Found");
     auto journal_route = routes.at({"/api/device/events", HTTP_GET});
     httpd_req_t anonymous;
     anonymous.method = HTTP_GET; anonymous.uri = "/api/device/events"; anonymous.user_ctx = journal_route.user_ctx;

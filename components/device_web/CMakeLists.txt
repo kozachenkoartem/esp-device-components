@@ -1,5 +1,5 @@
 if(ESP_PLATFORM)
-    idf_component_register(SRCS "src/ota_upload.cpp" "src/json.cpp" "src/journal.cpp" "src/journal_store.cpp" "src/auth_http.cpp" "src/network_http.cpp" "src/management.cpp" "src/default_page.cpp" "src/restart_esp.cpp" INCLUDE_DIRS "include"
+    idf_component_register(SRCS "src/ota_upload.cpp" "src/json.cpp" "src/journal.cpp" "src/journal_store.cpp" "src/auth_http.cpp" "src/network_http.cpp" "src/settings_http.cpp" "src/management.cpp" "src/default_page.cpp" "src/restart_esp.cpp" INCLUDE_DIRS "include"
                            REQUIRES device_ota device_auth device_network event_journal esp_http_server json
                            EMBED_TXTFILES "web/device_management.html" "web/device_style.css")
     target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
@@ -27,7 +27,7 @@ else()
     if(NOT TARGET event_journal)
         add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../event_journal" "${CMAKE_CURRENT_BINARY_DIR}/event_journal")
     endif()
-    add_library(device_web src/ota_upload.cpp src/json.cpp src/journal.cpp src/journal_store.cpp src/auth_http.cpp src/network_http.cpp src/management.cpp "${CMAKE_CURRENT_LIST_DIR}/../device_ota/src/transaction.cpp")
+    add_library(device_web src/ota_upload.cpp src/json.cpp src/journal.cpp src/journal_store.cpp src/auth_http.cpp src/network_http.cpp src/settings_http.cpp src/management.cpp "${CMAKE_CURRENT_LIST_DIR}/../device_ota/src/transaction.cpp")
     target_compile_features(device_web PUBLIC cxx_std_17)
     target_include_directories(device_web PUBLIC include "${CMAKE_CURRENT_LIST_DIR}/../device_ota/include" "${CMAKE_CURRENT_LIST_DIR}/../device_network/include"
                                PRIVATE tests/fake_esp)
