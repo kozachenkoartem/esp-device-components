@@ -38,6 +38,13 @@ struct ManagementPort final : device_web::ManagementPort {
     uint64_t now_ms() override { return 5; }
     bool baseline_confirmed = false;
 };
+struct TimePort final : device_web::TimePort {
+    device_web::TimeStatus time_status() override { device_web::TimeStatus status; status.server = server; return status; }
+    device_web::TimeSaveResult save(const std::string& value) override { server=value;++writes;return device_web::TimeSaveResult::Ok; }
+    void finish_response(bool) override {}
+    std::string server;
+    unsigned writes=0;
+};
 struct Journal final : device_web::JournalPort {
     device_web::JournalResult read(device_web::JournalCursor after, size_t limit, device_web::JournalPage* page) override {
         ++reads; last = after; require(limit == 32);
@@ -188,9 +195,10 @@ int main()
             cross_delete.status == "403 Forbidden" && network.reserved == 1);
     ManagementPort management_port;
     Journal journal;
+    TimePort time_port;
     device_web::Management management(handler, network_http, management_port,
                                       {"<html></html>", 1024, {4096, 1024, 1024, 300000, 10000}, "body{color:white}", &journal, {0x8001},
-                                       "globalThis.deviceExtension=()=>{};"});
+                                       "globalThis.deviceExtension=()=>{};", &time_port});
     fail_registration = 3;
     require(management.register_routes(reinterpret_cast<void*>(1)) == ESP_FAIL && routes.empty());
     registration_attempt = unregister_attempt = 0; fail_unregister = 1;
@@ -222,11 +230,18 @@ int main()
     auto route = routes.at({"/api/status", HTTP_GET});
     status.user_ctx = route.user_ctx;
     require(route.handler(&status) == ESP_OK && status.status == "200 OK" && status.response == "{\"status\":\"ready\"}");
-    auto time_route = routes.at({"/api/time", HTTP_GET});
-    httpd_req_t time_missing;
-    time_missing.method = HTTP_GET; time_missing.uri = "/api/time"; time_missing.user_ctx = time_route.user_ctx;
-    time_missing.headers["Cookie"] = cookie.substr(0, cookie.find(';'));
-    require(time_route.handler(&time_missing) == ESP_OK && time_missing.status == "404 Not Found");
+    auto time_get = routes.at({"/api/time", HTTP_GET});
+    auto time_post = routes.at({"/api/time", HTTP_POST});
+    httpd_req_t time_anon;time_anon.method=HTTP_GET;time_anon.uri="/api/time";time_anon.user_ctx=time_get.user_ctx;
+    require(time_get.handler(&time_anon)==ESP_OK && time_anon.status=="401 Unauthorized");
+    httpd_req_t time_req;time_req.method=HTTP_POST;time_req.uri="/api/time";time_req.user_ctx=time_post.user_ctx;
+    time_req.body="{\"server\":\"clock.example\"}";time_req.content_len=time_req.body.size();
+    time_req.headers["Content-Type"]="application/json";time_req.headers["Host"]="device.local";
+    time_req.headers["Origin"]="https://device.local";time_req.headers["Cookie"]=cookie.substr(0,cookie.find(';'));
+    time_req.headers["X-CSRF-Token"]="bad";
+    require(time_post.handler(&time_req)==ESP_OK && time_req.status=="403 Forbidden" && time_port.writes==0);
+    time_req.headers["X-CSRF-Token"]=csrf;
+    require(time_post.handler(&time_req)==ESP_OK && time_req.status=="200 OK" && time_port.writes==1 && time_port.server=="clock.example");
     auto journal_route = routes.at({"/api/device/events", HTTP_GET});
     httpd_req_t anonymous;
     anonymous.method = HTTP_GET; anonymous.uri = "/api/device/events"; anonymous.user_ctx = journal_route.user_ctx;

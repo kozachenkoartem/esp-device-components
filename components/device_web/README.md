@@ -24,6 +24,18 @@
 регистрации маршрутов установите `max_uri_handlers` не меньше
 `Management::kRouteCount` плюс число маршрутов приложения.
 
+Необязательный `ManagementConfig::time` принимает process-lifetime `TimePort`.
+С ним общая страница показывает раздел Time и использует авторизованные
+`GET /api/time` и `POST /api/time` с JSON `{"server":"..."}`. Запись проверяет
+origin и CSRF. Приложение реализует сохранение и проверку сервера, а метод
+`time_status()` возвращает `TimeStatus`: `server`, логические `available`,
+`synchronized`, `settings_error`, `reboot_required`, а также `attempt_age_ms`,
+`utc_ms` и `last_sync_age_ms` (числа или null). При `synchronized=false` страница показывает
+ожидание, после 30 секунд — отсутствие ответа; поздняя синхронизация допустима.
+Без порта endpoint отвечает 404, а раздел скрыт. После сохранения с результатом
+`RestartRequired` обработчик вызывает `finish_response` после попытки отправки
+ответа; приложение отвечает за безопасную перезагрузку.
+
 Необязательный `JournalPort` обслуживает авторизованный
 `GET /api/device/events` страницами до 32 записей, с непрозрачным курсором
 `?after=epoch:sequence`; устаревший курсор возвращает 409, недоступный журнал

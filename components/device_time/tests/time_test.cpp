@@ -1,4 +1,5 @@
 #include "device_time/time.hpp"
+#include "device_time/server.hpp"
 
 #include <cstdlib>
 
@@ -15,6 +16,11 @@ public:
 
 int main()
 {
+    require(device_time::valid_server("192.0.2.123"));
+    require(device_time::valid_server("pool.ntp.org"));
+    require(!device_time::valid_server("") && !device_time::valid_server("host..example"));
+    require(!device_time::valid_server("http://clock") && !device_time::valid_server("clock bad"));
+    require(!device_time::valid_server(std::string("clock\0bad", 9)));
     device_time::TimeState state;
     Clock clock;
     require(!state.available());

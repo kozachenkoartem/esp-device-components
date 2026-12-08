@@ -70,6 +70,7 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
     else if (path === '/api/maintenance') body = {command_id: 43};
     else if (path === '/api/ota') body = {status: 'idle', version: 'test'};
     else if (path === '/api/mqtt' && options.method === 'POST' && mqttRestart) { status = 202; body = {reboot_required:true}; }
+    else if (path === '/api/time') body = {server:'clock.example',available:true,synchronized:false,attempt_age_ms:31000,utc_ms:null,last_sync_age_ms:null};
     else if (path.startsWith('/api/device/events')) body = {events: [
       {id:'1:1',event_code:0x0203,reason_code:4,elapsed_ms:'2500',timestamp_ms:null},
       {id:'1:2',event_code:0x8001,slot:0,subject:'<img src=x onerror=alert(1)>',timestamp_ms:1700000000000},
@@ -125,6 +126,14 @@ await browser.nodes.get('mqttForm').onsubmit({preventDefault(){}});
 assert.match(browser.nodes.get('message').textContent, /reboot required/i);
 assert.equal(browser.nodes.get('mqttHost').value,'new-broker','pending settings remain visible until reboot');
 assert.equal(browser.nodes.get('mqttPassword').value,'','password is cleared after save');
+await tick();
+assert.equal(browser.nodes.get('navTime').hidden, false, 'time page is available when supported');
+await browser.nodes.get('navTime').onclick();
+assert.match(browser.nodes.get('timeStatus').textContent, /no response yet/, 'a timeout is not shown as synchronization');
+browser.nodes.get('timeServer').value='new.example';
+await browser.nodes.get('timeForm').onsubmit({preventDefault() {}});
+assert.ok(browser.calls.some(([path,options])=>path==='/api/time'&&options.method==='POST'&&JSON.parse(options.body).server==='new.example'));
+await browser.nodes.get('navNetwork').onclick();
 await browser.nodes.get('recovery').onclick();
 assert.match(browser.nodes.get('message').textContent, /queued/, 'a queued command is not reported as completed');
 browser.networkResult({id:42,result:'queued'});
