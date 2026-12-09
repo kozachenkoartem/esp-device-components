@@ -17,6 +17,8 @@ Reusable ESP-IDF components for device management, networking, OTA updates, and 
   ESP-IDF NVS blob storage and a portable key/value interface.
 - [`device_tls`](components/device_tls/README.md) — persistent TLS identity
   with an ESP-IDF certificate backend.
+- [`device_mqtt`](components/device_mqtt/README.md) — MQTT configuration and
+  connection transport with bounded delivery handling.
 - [`device_web`](components/device_web/README.md) — HTTPS management routes and
   a configurable provisioning, authentication and OTA portal.
 

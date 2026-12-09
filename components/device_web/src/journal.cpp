@@ -8,13 +8,15 @@ namespace device_web {
 namespace {
 constexpr size_t kMaxSubjectBytes = 128;
 constexpr size_t kJournalPageLimit = 32;
-bool journal_cursor(const std::string& uri, JournalCursor* cursor)
+bool journal_cursor(const std::string& uri, JournalCursor* cursor, bool* reverse)
 {
     const auto query = uri.find('?');
     if (query == std::string::npos) return true;
-    constexpr char prefix[] = "?after=";
-    if (uri.compare(query, sizeof(prefix) - 1, prefix) != 0) return false;
-    const auto begin = uri.data() + query + sizeof(prefix) - 1;
+    constexpr char after[] = "?after=";
+    constexpr char before[] = "?before=";
+    *reverse = uri.compare(query, sizeof(before) - 1, before) == 0;
+    if (!*reverse && uri.compare(query, sizeof(after) - 1, after) != 0) return false;
+    const auto begin = uri.data() + query + (*reverse ? sizeof(before) - 1 : sizeof(after) - 1);
     const auto end = uri.data() + uri.size();
     const auto colon = std::find(begin, end, ':');
     if (begin == colon || colon == end || colon + 1 == end) return false;
@@ -29,7 +31,7 @@ std::string cursor(const JournalCursor& value)
 }
 }
 
-std::string journal_json(const JournalPage& page, const std::vector<uint16_t>& subject_event_allowlist)
+std::string journal_json(const JournalPage& page, const std::vector<uint16_t>& subject_event_allowlist, bool reverse)
 {
     std::string result = "{\"events\":[";
     bool comma = false;
@@ -54,20 +56,21 @@ std::string journal_json(const JournalPage& page, const std::vector<uint16_t>& s
                       ",\"ota_image_size\":" + std::to_string(*event.ota_image_size);
         result += '}';
     }
-    return result + "],\"next_after\":" + cursor(page.next) + ",\"has_more\":" + (page.has_more ? "true}" : "false}");
+    return result + (reverse ? "],\"next_before\":" : "],\"next_after\":") + cursor(page.next) + ",\"has_more\":" + (page.has_more ? "true}" : "false}");
 }
 
 JournalResponse journal_response(const std::string& uri, JournalPort* journal,
                                  const std::vector<uint16_t>& subject_event_allowlist)
 {
     JournalCursor after;
-    if (!journal_cursor(uri, &after)) return {400, "{\"error\":\"Invalid cursor\"}"};
+    bool reverse = false;
+    if (!journal_cursor(uri, &after, &reverse)) return {400, "{\"error\":\"Invalid cursor\"}"};
     if (!journal) return {503, "{\"error\":\"Journal unavailable\"}"};
     JournalPage page;
-    const auto result = journal->read(after, kJournalPageLimit, &page);
+    const auto result = reverse ? journal->read_before(after, kJournalPageLimit, &page) : journal->read(after, kJournalPageLimit, &page);
     if (result == JournalResult::InvalidCursor) return {409, "{\"error\":\"Journal cursor requires reset\"}"};
     if (result != JournalResult::Ok || page.events.size() > kJournalPageLimit)
         return {503, "{\"error\":\"Journal unavailable\"}"};
-    return {200, journal_json(page, subject_event_allowlist)};
+    return {200, journal_json(page, subject_event_allowlist, reverse)};
 }
 }

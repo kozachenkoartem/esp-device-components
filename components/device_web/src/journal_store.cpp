@@ -5,6 +5,14 @@
 namespace device_web {
 JournalResult JournalStorePort::read(JournalCursor after, size_t limit, JournalPage* page)
 {
+    return read_page(after, limit, page, false);
+}
+JournalResult JournalStorePort::read_before(JournalCursor before, size_t limit, JournalPage* page)
+{
+    return read_page(before, limit, page, true);
+}
+JournalResult JournalStorePort::read_page(JournalCursor cursor, size_t limit, JournalPage* page, bool reverse)
+{
     if (!page || !store_.ready()) return JournalResult::Unavailable;
     page->events.clear();
     event_journal::Cursor next;
@@ -28,7 +36,8 @@ JournalResult JournalStorePort::read(JournalCursor after, size_t limit, JournalP
         static_cast<JournalPage*>(context)->events.push_back(std::move(record));
     };
     const auto reserve = [](size_t count, void* context) { static_cast<JournalPage*>(context)->events.reserve(count); };
-    const auto result = store_.visit_after({after.epoch, after.sequence}, limit, sink, reserve, page, &next, &has_more);
+    const auto result = reverse ? store_.visit_before({cursor.epoch, cursor.sequence}, limit, sink, reserve, page, &next, &has_more) :
+                                 store_.visit_after({cursor.epoch, cursor.sequence}, limit, sink, reserve, page, &next, &has_more);
     if (result == event_journal::Result::Invalid)
         return store_.ready() ? JournalResult::InvalidCursor : JournalResult::Unavailable;
     if (result != event_journal::Result::Ok) return JournalResult::Unavailable;

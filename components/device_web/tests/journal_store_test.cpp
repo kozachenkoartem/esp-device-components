@@ -24,4 +24,9 @@ int main()
     require(page.events[0].event_code == 0x0104 && page.events[0].reason_code == 9 &&
             page.events[0].elapsed_ms == 42 && page.next.epoch == 1 && page.next.sequence == 1);
     require(port.read({9, 1}, 32, &page) == device_web::JournalResult::InvalidCursor);
+    auto later = event_journal::encode_event(event);
+    require(store.append(&later) == event_journal::Result::Ok);
+    const auto response = device_web::journal_response("/api/device/events?before=0:0", &port, {});
+    require(response.status == 200 && response.body.find("\"next_before\":\"1:1\"") != std::string::npos &&
+            response.body.find("1:2") < response.body.find("1:1"));
 }

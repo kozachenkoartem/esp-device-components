@@ -62,11 +62,6 @@ struct AuditStore::Metadata {
     uint64_t reserved_next = 0;
 };
 
-struct AuditStore::StoredRecord {
-    uint64_t sequence = 0;
-    size_t offset = 0;
-};
-
 MemoryStorage::MemoryStorage() : bytes_(AuditStore::kPartitionSize, 0xff) {}
 
 size_t MemoryAuditStorage::size() const { return bytes_.size(); }
@@ -354,6 +349,82 @@ AuditResult AuditStore::append_locked(AuditRecord* event)
     return storage_.erase(kDataOffset + recovered_oldest_sector * kSectorSize, kSectorSize);
 }
 
+AuditResult AuditStore::tail_cursor(AuditCursor* tail)
+{
+    AuditCursor first;
+    return retained_bounds(&first, tail);
+}
+
+AuditResult AuditStore::retained_bounds(AuditCursor* first, AuditCursor* last)
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (!initialized_ || clearing_ || !first || !last) return AuditResult::Invalid;
+    std::vector<StoredRecord> records;
+    const auto result = load_records(&records);
+    if (result != AuditResult::Ok) return result;
+    *first = records.empty() ? AuditCursor{} : AuditCursor{epoch_, records.front().sequence};
+    *last = records.empty() ? AuditCursor{} : AuditCursor{epoch_, records.back().sequence};
+    return AuditResult::Ok;
+}
+
+AuditResult AuditStore::snapshot(Snapshot* snapshot)
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (!initialized_ || clearing_ || !snapshot) return AuditResult::Invalid;
+    const auto result = load_records(&snapshot->entries_);
+    if (result == AuditResult::Ok) snapshot->epoch_ = epoch_;
+    return result;
+}
+
+AuditResult AuditStore::visit_snapshot_after(const Snapshot& snapshot, AuditCursor after, size_t limit, RecordSink sink,
+                                            ReserveSink reserve, void* context, AuditCursor* next_after, bool* has_more)
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (!initialized_ || clearing_ || !sink || !next_after || !has_more || !limit || limit > kRecordCapacity ||
+        snapshot.epoch_ != epoch_ || (after.epoch && after.epoch != snapshot.epoch_)) return AuditResult::Invalid;
+    const auto& records = snapshot.entries_;
+    if (after.sequence && (records.empty() || after.sequence < records.front().sequence || after.sequence > records.back().sequence))
+        return AuditResult::Invalid;
+    auto it = std::upper_bound(records.begin(), records.end(), after.sequence,
+        [](uint64_t sequence, const StoredRecord& record) { return sequence < record.sequence; });
+    const auto available = static_cast<size_t>(records.end() - it);
+    if (reserve) reserve(std::min(limit, available), context);
+    *next_after = after;
+    *has_more = available > limit;
+    const auto count = std::min(limit, available);
+    std::vector<StoredRecord> current;
+    bool reindexed = false;
+    const auto valid = [&](const Record& record, uint64_t sequence) {
+        const auto* bytes = record.bytes.data();
+        return get<uint32_t>(bytes, 0) == kRecordMagic && get<uint16_t>(bytes, 4) == kFormatVersion &&
+            get<uint32_t>(bytes, kRecordCrcOffset) == crc32(bytes, kRecordCrcOffset) &&
+            get<uint32_t>(bytes, 12) == snapshot.epoch_ && get<uint64_t>(bytes, 16) == sequence;
+    };
+    for (size_t index = 0; index < count; ++index, ++it) {
+        Record record{};
+        auto& bytes = record.bytes;
+        auto read = storage_.read(it->offset, bytes.data(), bytes.size());
+        if (read != AuditResult::Ok) return read;
+        if (!valid(record, it->sequence)) {
+            if (!reindexed) {
+                const auto loaded = load_records(&current);
+                if (loaded != AuditResult::Ok) return loaded;
+                reindexed = true;
+            }
+            const auto located = std::lower_bound(current.begin(), current.end(), it->sequence,
+                [](const StoredRecord& item, uint64_t sequence) { return item.sequence < sequence; });
+            if (located == current.end() || located->sequence != it->sequence) return AuditResult::Invalid;
+            read = storage_.read(located->offset, bytes.data(), bytes.size());
+            if (read != AuditResult::Ok) return read;
+            if (!valid(record, it->sequence)) return AuditResult::Corrupt;
+        }
+        record.id = {snapshot.epoch_, it->sequence};
+        sink(record, context);
+        *next_after = record.id;
+    }
+    return AuditResult::Ok;
+}
+
 AuditResult AuditStore::read_after(AuditCursor after, size_t limit, AuditPage* page)
 {
     if (!page) return AuditResult::Invalid;
@@ -400,6 +471,43 @@ AuditResult AuditStore::visit_after(AuditCursor after, size_t limit, RecordSink 
         sink(record, context);
         ++count;
         *next_after = record.id;
+    }
+    return AuditResult::Ok;
+}
+
+AuditResult AuditStore::visit_before(AuditCursor before, size_t limit, RecordSink sink, ReserveSink reserve, void* context,
+                                     AuditCursor* next_before, bool* has_more)
+{
+    std::lock_guard<std::mutex> guard(g_lock);
+    if (!initialized_ || clearing_ || !sink || !next_before || !has_more || limit == 0 || limit > kRecordCapacity)
+        return AuditResult::Invalid;
+    if ((before.epoch == 0) != (before.sequence == 0) || (before.epoch && before.epoch != epoch_))
+        return AuditResult::Invalid;
+    std::vector<StoredRecord> records;
+    const auto result = load_records(&records);
+    if (result != AuditResult::Ok) return result;
+    if (before.sequence && (records.empty() || before.sequence < records.front().sequence || before.sequence > records.back().sequence))
+        return AuditResult::Invalid;
+    auto it = before.sequence ? std::lower_bound(records.begin(), records.end(), before.sequence,
+        [](const StoredRecord& record, uint64_t sequence) { return record.sequence < sequence; }) : records.end();
+    const auto available = static_cast<size_t>(it - records.begin());
+    if (reserve) reserve(std::min(limit, available), context);
+    *next_before = before;
+    *has_more = available > limit;
+    const size_t count = std::min(limit, available);
+    for (size_t index = 0; index < count; ++index) {
+        --it;
+        AuditRecord record{};
+        auto& bytes = record.bytes;
+        const auto read = storage_.read(it->offset, bytes.data(), bytes.size());
+        if (read != AuditResult::Ok) return read;
+        if (get<uint32_t>(bytes.data(), 0) != kRecordMagic || get<uint16_t>(bytes.data(), 4) != kFormatVersion ||
+            get<uint32_t>(bytes.data(), kRecordCrcOffset) != crc32(bytes.data(), kRecordCrcOffset) ||
+            get<uint32_t>(bytes.data(), 12) != epoch_ || get<uint64_t>(bytes.data(), 16) != it->sequence)
+            return AuditResult::Corrupt;
+        record.id = {epoch_, it->sequence};
+        sink(record, context);
+        *next_before = record.id;
     }
     return AuditResult::Ok;
 }

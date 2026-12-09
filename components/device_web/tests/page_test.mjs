@@ -21,6 +21,7 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
   let expired = false;
   let networkResult = null;
   let mqttRestart = false;
+  let reversePages = false;
   let networkStatus = {state: 'connected', message: 'Connected to the local network', ssid: 'home', sta_ip: '192.0.2.1', hostname: 'device', ap_active: false, ap_ssid: '', ap_ip: '', recovery: false, trial: false, ap_closing: false, maintenance: false, maintenance_entering: false, last_trial: '', network_command: networkResult};
   let statusFailure = false;
   let wifiResponseFailure = false;
@@ -71,6 +72,8 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
     else if (path === '/api/ota') body = {status: 'idle', version: 'test'};
     else if (path === '/api/mqtt' && options.method === 'POST' && mqttRestart) { status = 202; body = {reboot_required:true}; }
     else if (path === '/api/time') body = {server:'clock.example',available:true,synchronized:false,attempt_age_ms:31000,utc_ms:null,last_sync_age_ms:null};
+    else if (reversePages && path === '/api/device/events?before=0:0') body = {events:[{id:'1:3',event_code:257},{id:'1:2',event_code:257}],next_before:'1:2',has_more:true};
+    else if (reversePages && path === '/api/device/events?before=1:2') body = {events:[{id:'1:1',event_code:257}],next_before:'1:1',has_more:false};
     else if (path.startsWith('/api/device/events')) body = {events: [
       {id:'1:1',event_code:0x0203,reason_code:4,elapsed_ms:'2500',timestamp_ms:null},
       {id:'1:2',event_code:0x8001,slot:0,subject:'<img src=x onerror=alert(1)>',timestamp_ms:1700000000000},
@@ -82,7 +85,7 @@ function makeBrowser(passwordChange = false, extension = undefined, deferInitial
   };
   const context = vm.createContext({document, fetch, XMLHttpRequest, setTimeout: callback => { timers.push(callback); return timers.length; }, clearTimeout: () => {}, console, deviceExtension: extension});
   vm.runInContext(source, context);
-  return {nodes, calls, expire: () => { expired = true; }, networkResult: value => { networkResult = value; }, networkStatus: value => { networkStatus = value; }, mqttRestart: () => { mqttRestart = true; }, xhr: () => lastXhr,
+  return {nodes, calls, expire: () => { expired = true; }, networkResult: value => { networkResult = value; }, networkStatus: value => { networkStatus = value; }, mqttRestart: () => { mqttRestart = true; }, reversePages: () => { reversePages = true; }, xhr: () => lastXhr,
           deferJournal: () => { deferredJournal = true; }, releaseJournal: () => releaseJournal(), deferSession: () => { deferredSession = true; }, releaseSession: () => releaseSession(), deferLogin: () => { deferredLogin = true; }, releaseLogin: () => releaseLogin(), failNextStatus: () => { statusFailure = true; }, failWifiResponse: () => { wifiResponseFailure = true; }, failWifiStatus: status => { wifiResponseStatus = status; }, deferWifi: () => { deferredWifi = true; }, releaseWifi: () => releaseWifi(), runTimer: async () => { await timers.shift()?.(); }};
 }
 
@@ -210,6 +213,7 @@ assert.match(reconnectingTrial.nodes.get('message').textContent, /Retrying statu
 await reconnectingTrial.runTimer();
 assert.match(reconnectingTrial.nodes.get('message').textContent, /Connected to new-network at 192\.0\.2\.44/, 'status polling resumes after reconnection');
 await browser.nodes.get('navJournal').onclick();
+assert.ok(browser.calls.some(([path])=>path==='/api/device/events?before=0:0'),'journal starts at the newest entry');
 const journal = browser.nodes.get('journalEntries');
 assert.equal(journal.children.length, 6);
 assert.match(journal.children[0].textContent, /size mismatch/i, 'OTA failure reason is displayed');
@@ -217,6 +221,7 @@ assert.match(journal.children[0].textContent, /uptime/i, 'unknown UTC is not pre
 assert.match(journal.children[1].textContent, /<img src=x onerror=alert\(1\)>/, 'event rendered as text');
 assert.match(journal.children[1].textContent, /slot 0/i, 'fingerprint slot zero is displayed');
 assert.match(journal.children[1].textContent, /2023-11-14/, 'known timestamp is displayed');
+assert.match(journal.children[1].textContent, /ID: 1:2/, 'event ID is labeled separately from time');
 assert.match(journal.children[2].textContent, /65000/, 'unknown event code is displayed');
 assert.match(journal.children[3].textContent, /brownout/i, 'reported brownout is displayed');
 assert.match(journal.children[4].textContent, /unknown/i, 'unknown reset cause remains unknown');
@@ -232,6 +237,17 @@ await overlappingJournal.nodes.get('journalRefresh').onclick();
 overlappingJournal.releaseJournal();
 await firstJournalLoad;
 assert.equal(overlappingJournal.nodes.get('journalEntries').children.length, 6, 'a stale journal page cannot append after a newer refresh');
+
+const newestJournal = makeBrowser();
+newestJournal.reversePages();
+await tick();
+await newestJournal.nodes.get('login').onsubmit({preventDefault() {}});
+await newestJournal.nodes.get('navJournal').onclick();
+assert.deepEqual(newestJournal.nodes.get('journalEntries').children.map(row=>row.textContent.match(/ID: (\S+)/)[1]),['1:3','1:2']);
+assert.equal(newestJournal.nodes.get('journalMore').hidden, false);
+await newestJournal.nodes.get('journalMore').onclick();
+assert.deepEqual(newestJournal.nodes.get('journalEntries').children.map(row=>row.textContent.match(/ID: (\S+)/)[1]),['1:3','1:2','1:1']);
+assert.equal(newestJournal.nodes.get('journalMore').hidden, true);
 
 const firmware={name:'release.bin',size:4096};
 browser.nodes.get('image').files=[firmware];

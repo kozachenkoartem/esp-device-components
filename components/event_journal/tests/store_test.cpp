@@ -12,6 +12,11 @@ struct Observer final : Subscriber<Record> {
     bool on_audit_record(const Record& record) override { seen.push_back(record.id.sequence); return true; }
     std::vector<uint64_t> seen;
 };
+struct TailOnlyStore {
+    static constexpr size_t kRecordCapacity = event_journal::kRecordCapacity;
+    Result tail_cursor(Cursor* tail) { *tail = {1, 512}; return Result::Ok; }
+    Result read_after(Cursor, size_t, Page*) { return Result::Unavailable; }
+};
 bool same_key(const Record& a, const Record& b) { return a.bytes[32] == b.bytes[32]; }
 void require(bool condition) { if (!condition) std::abort(); }
 class ChangingStorage final : public Storage {
@@ -30,11 +35,63 @@ public:
     bool enabled = false;
     mutable int reads = 0;
 };
+class CountingStorage final : public Storage {
+public:
+    size_t size() const override { return memory.size(); }
+    Result read(size_t offset, void* data, size_t size) const override { ++reads; return memory.read(offset, data, size); }
+    Result write(size_t offset, const void* data, size_t size) override { return memory.write(offset, data, size); }
+    Result erase(size_t offset, size_t size) override { return memory.erase(offset, size); }
+    MemoryStorage memory;
+    mutable size_t reads = 0;
+};
 }
 
 int main()
 {
     using namespace event_journal;
+    {
+        MemoryStorage reverse_storage;
+        Store reverse_store(reverse_storage);
+        require(reverse_store.initialize() == Result::Ok);
+        std::vector<uint64_t> seen;
+        const auto sink = [](const Record& record, void* context) { static_cast<std::vector<uint64_t>*>(context)->push_back(record.id.sequence); };
+        Cursor next;
+        bool more = false;
+        require(reverse_store.visit_before({}, 2, sink, nullptr, &seen, &next, &more) == Result::Ok && seen.empty() && !more);
+        for (int i = 0; i < 4; ++i) { Record record; require(reverse_store.append(&record) == Result::Ok); }
+        require(reverse_store.visit_before({}, 2, sink, nullptr, &seen, &next, &more) == Result::Ok);
+        require(seen == std::vector<uint64_t>({4, 3}) && more && next.sequence == 3);
+        Store::Snapshot snapshot;
+        require(reverse_store.snapshot(&snapshot) == Result::Ok);
+        Record concurrent;
+        require(reverse_store.append(&concurrent) == Result::Ok);
+        std::vector<uint64_t> snapshot_events;
+        Cursor snapshot_cursor;
+        require(reverse_store.visit_snapshot_after(snapshot, {}, 8, sink, nullptr, &snapshot_events, &snapshot_cursor, &more) == Result::Ok &&
+                snapshot_events == std::vector<uint64_t>({1, 2, 3, 4}) && !more && snapshot_cursor.sequence == 4);
+        seen.clear();
+        require(reverse_store.visit_before(next, 2, sink, nullptr, &seen, &next, &more) == Result::Ok);
+        require(seen == std::vector<uint64_t>({2, 1}) && !more && next.sequence == 1);
+        require(reverse_store.clear() == Result::Ok);
+        require(reverse_store.visit_before(next, 2, sink, nullptr, &seen, &next, &more) == Result::Invalid);
+        require(reverse_store.visit_snapshot_after(snapshot, {}, 2, sink, nullptr, &seen, &next, &more) == Result::Invalid);
+    }
+    {
+        CountingStorage counted;
+        Store store(counted);
+        require(store.initialize() == Result::Ok);
+        for (int i = 0; i < 4; ++i) { Record record; require(store.append(&record) == Result::Ok); }
+        Store::Snapshot snapshot;
+        require(store.snapshot(&snapshot) == Result::Ok);
+        const auto initial_reads = counted.reads;
+        std::vector<uint64_t> seen;
+        const auto sink = [](const Record& record, void* context) { static_cast<std::vector<uint64_t>*>(context)->push_back(record.id.sequence); };
+        Cursor next;
+        bool more = false;
+        require(store.visit_snapshot_after(snapshot, {}, 2, sink, nullptr, &seen, &next, &more) == Result::Ok && more);
+        require(store.visit_snapshot_after(snapshot, next, 2, sink, nullptr, &seen, &next, &more) == Result::Ok && !more);
+        require(counted.reads - initial_reads == 4 && seen == std::vector<uint64_t>({1, 2, 3, 4}));
+    }
     for (const size_t offset : {size_t{0}, kDataOffset, kPartitionSize - 1}) {
         MemoryStorage unknown;
         const uint8_t marker = 0x42;
@@ -47,9 +104,19 @@ int main()
     MemoryStorage flash;
     Store store(flash);
     require(store.initialize() == Result::Ok);
+    Cursor tail;
+    require(store.tail_cursor(&tail) == Result::Ok && tail.epoch == 0 && tail.sequence == 0);
+    Cursor first_id, last_id;
+    require(store.retained_bounds(&first_id, &last_id) == Result::Ok && first_id.sequence == 0 && last_id.sequence == 0);
     Record event;
     event.bytes[32] = 42;
     require(store.append(&event) == Result::Ok);
+    require(store.tail_cursor(&tail) == Result::Ok && tail.epoch == event.id.epoch && tail.sequence == event.id.sequence);
+    require(store.retained_bounds(&first_id, &last_id) == Result::Ok && first_id.sequence == event.id.sequence && last_id.sequence == event.id.sequence);
+    TailOnlyStore bounded_store;
+    Publisher<Record, TailOnlyStore, Page, Cursor, Result> bounded_publisher(bounded_store, 1);
+    auto bounded_subscriber = std::make_shared<Observer>();
+    require(bounded_publisher.subscribe_current(bounded_subscriber) == StreamResult::Ok);
     Store restarted(flash);
     require(restarted.initialize() == Result::Ok);
     Page page;

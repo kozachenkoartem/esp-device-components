@@ -62,6 +62,16 @@ using ReserveSink = void (*)(size_t, void*);
 
 class Store {
 public:
+    struct IndexEntry { uint64_t sequence = 0; size_t offset = 0; };
+    class Snapshot {
+    public:
+        Cursor first() const { return entries_.empty() ? Cursor{} : Cursor{epoch_, entries_.front().sequence}; }
+        Cursor last() const { return entries_.empty() ? Cursor{} : Cursor{epoch_, entries_.back().sequence}; }
+    private:
+        friend class Store;
+        uint32_t epoch_ = 0;
+        std::vector<IndexEntry> entries_;
+    };
     static constexpr size_t kSectorSize = event_journal::kSectorSize;
     static constexpr size_t kRecordSize = event_journal::kRecordSize;
     static constexpr size_t kRecordSectors = event_journal::kRecordSectors;
@@ -74,13 +84,20 @@ public:
     Result append(Record* record);
     Result append_with_record(Record* record) { return append(record); }
     Result append_once(Record* record, Matcher matcher, bool* inserted);
+    Result tail_cursor(Cursor* tail);
+    Result retained_bounds(Cursor* first, Cursor* last);
+    Result snapshot(Snapshot* snapshot);
+    Result visit_snapshot_after(const Snapshot& snapshot, Cursor after, size_t limit, RecordSink sink,
+                                ReserveSink reserve, void* context, Cursor* next_after, bool* has_more);
     Result read_after(Cursor after, size_t limit, Page* page);
     Result visit_after(Cursor after, size_t limit, RecordSink sink, ReserveSink reserve, void* context,
                        Cursor* next_after, bool* has_more);
+    Result visit_before(Cursor before, size_t limit, RecordSink sink, ReserveSink reserve, void* context,
+                        Cursor* next_before, bool* has_more);
     Result clear();
 private:
     struct Metadata;
-    struct StoredRecord;
+    using StoredRecord = IndexEntry;
     Result load_records(std::vector<StoredRecord>* records) const;
     Result write_metadata(bool clearing, uint32_t epoch, uint64_t reserved_next);
     Result complete_clear();

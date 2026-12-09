@@ -37,9 +37,10 @@ class JournalPort {
 public:
     virtual ~JournalPort() = default;
     virtual JournalResult read(JournalCursor after, size_t limit, JournalPage* page) = 0;
+    virtual JournalResult read_before(JournalCursor, size_t, JournalPage*) { return JournalResult::Unavailable; }
 };
 
-std::string journal_json(const JournalPage& page, const std::vector<uint16_t>& subject_event_allowlist);
+std::string journal_json(const JournalPage& page, const std::vector<uint16_t>& subject_event_allowlist, bool reverse = false);
 struct JournalResponse {
     int status;
     std::string body;
