@@ -20,15 +20,15 @@ returns failure and complete within the configured watchdog timeout.
 An ESP target is single-use, including when its first `begin` fails; create a
 new one for each attempt. Call `EspBootGuard::start` at most once per instance.
 
-`JournalAudit` сохраняет события OTA в `event_journal` с идемпотентной записью.
-`MirroredJournalAudit` сначала импортирует последний snapshot `KvAudit`, затем
-пишет в прежнее KV-хранилище и историю. Отказ записи истории блокирует адаптер
-до reboot; после reboot импорт можно повторить. Вызывающее приложение обязано
-сериализовать эти операции с OTA journal и reconciliation. Старый `KvAudit`
-сохраняет только последнюю попытку: предыдущие попытки после отката на старую
-прошивку восстановить невозможно. В импортированных записях время неизвестно;
-используйте импорт только там, где прежняя прошивка не читает этот журнал либо
-умеет корректно показывать `event_journal::kUnknownElapsedMs`.
+`JournalAudit` writes OTA events idempotently to `event_journal`.
+`MirroredJournalAudit` first imports the latest `KvAudit` snapshot, then writes
+to the legacy KV store and the history. A history write failure blocks the
+adapter until reboot; import can be retried after reboot. The caller must
+serialize these operations with the OTA journal and reconciliation. The old
+`KvAudit` retains only the latest attempt: earlier attempts cannot be recovered
+after rollback to older firmware. Imported records have unknown time; use import
+only where the old firmware does not read the journal or correctly displays
+`event_journal::kUnknownElapsedMs`.
 When an OTA slot has no recorded state, the guard keeps OTA blocked while
 allowing a readiness-gated baseline recovery. After independently validating
 and durably confirming the running slot, the application must call

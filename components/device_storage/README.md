@@ -1,14 +1,14 @@
 # device_storage
 
-`KeyValueStore` задаёт нейтральный интерфейс blob get/put/erase.
-`NvsStore` реализует его через ESP-IDF NVS с конфигурируемыми namespace и
-именем раздела; пустое имя раздела означает стандартный NVS.
+`KeyValueStore` defines a storage-neutral interface for blob get/put/erase.
+`NvsStore` implements it using ESP-IDF NVS with a configurable namespace and
+partition name; an empty partition name selects the default NVS partition.
 
-`initialize()` возвращает ошибку, не стирая flash автоматически. Ошибка
-записи или удаления не доказывает, что изменение отсутствует на носителе:
-для неоднозначного результата политика восстановления определяется владельцем
-данных. Экземпляр и хранилище должны жить дольше использующих их адаптеров;
-сериализация операций одной транзакции — обязанность приложения.
+`initialize()` returns an error without automatically erasing flash. A failed
+write or erase does not prove that the change is absent from storage: the data
+owner defines the recovery policy for an ambiguous result. The instance and its
+storage must outlive the adapters using them; the application is responsible
+for serializing operations within a transaction.
 
 ```sh
 cmake -S components/device_storage -B /tmp/device-storage-build

@@ -1,57 +1,58 @@
 # Device network
 
-Компонент управляет подключением к сохранённой Wi-Fi сети и защищённой точкой
-доступа для настройки и восстановления. Он не зависит от проекта устройства,
-HTTP-интерфейса, журнала, OTA или датчиков.
+This component manages connection to a saved Wi-Fi network and a protected
+setup and recovery access point. It is independent of the device application,
+HTTP interface, journal, OTA and sensors.
 
-## Использование
+## Usage
 
-Приложение предоставляет `NetworkSettings`: загрузка и сохранение учётных данных
-и пароля AP выполняются синхронно и могут включать восстановление прерванной
-транзакции. `NotFound`, повреждение и ошибка хранения различаются; компонент не
-записывает настройки по умолчанию при ошибке. Пароль AP задаёт приложение.
+The application supplies `NetworkSettings`: loading and saving credentials and
+the AP password are synchronous and may include recovery of an interrupted
+transaction. `NotFound`, corruption and storage errors are distinguished; the
+component does not write defaults on error. The application sets the AP password.
 
-`PersistentSettings` реализует этот интерфейс поверх `device_storage::KeyValueStore`.
-Имена ключей и начальный пароль AP задаются через `PersistentSettingsConfig`.
-Все адаптеры одного хранилища должны разделять `StorageFaultLatch` на время
-загрузки и сериализовать транзакции. По умолчанию неоднозначная запись или
-удаление блокирует доступ до reboot; после reboot оставшийся guard восстанавливает
-предыдущее подключение. Если guard уже удалён, сохраняются новые настройки.
-`LegacyReadback` предназначен только для существующих форматов с прежней
-политикой: совпадающее чтение после ошибки не доказывает сохранность при reboot.
+`PersistentSettings` implements this interface using `device_storage::KeyValueStore`.
+Key names and the initial AP password are supplied through
+`PersistentSettingsConfig`. All adapters for one store must share a
+`StorageFaultLatch` for the duration of a boot and serialize transactions. By
+default, an ambiguous write or erase blocks access until reboot; a remaining
+guard then restores the previous connection. If the guard has already been
+removed, the new settings remain. `LegacyReadback` is only for existing formats
+with the old policy: matching readback after an error does not prove durability
+across reboot.
 
-Создайте один `NetworkOwner` со сроком жизни всего процесса. `start()` и `poll()`
-вызываются последовательно одной задачей; после частичного сбоя `start` повторный
-запуск и освобождение ресурсов не поддерживаются. Компонент создаёт default event
-loop и интерфейсы STA/AP и является единственным владельцем Wi-Fi в процессе.
-Уже созданный default event loop сейчас считается ошибкой инициализации.
-Приложение заранее инициализирует NVS, необходимую для запуска Wi-Fi ESP-IDF;
-при ошибке инициализации автоматически стирать NVS не требуется.
+Create one process-lifetime `NetworkOwner`. One task calls `start()` and `poll()`
+serially; after a partial `start` failure, retry and resource release are not
+supported. The component creates the default event loop and STA/AP interfaces
+and is the sole Wi-Fi owner in the process. An existing default event loop is
+currently treated as an initialization error. The application initializes the
+NVS required by ESP-IDF Wi-Fi beforehand; initialization failure does not require
+automatically erasing NVS.
 
-В конфигурации задаются hostname, SSID и число клиентов AP (1–4); пароль берётся
-из `NetworkSettings`. Точка доступа всегда использует WPA2 и адрес
-`192.168.4.1/24`. Hostname передаётся приложению через snapshot для его mDNS;
-компонент не настраивает mDNS. SSID/hostname и пароль проверяются до запуска
-радио. Пароли не входят в snapshot, observer или логи.
-`WifiStatus::intentional_reconnect` отмечает восстановление станции после
-намеренной перенастройки или потери сетевых событий и сбрасывается при получении
-IP. Его можно использовать для подавления ложных событий потери связи.
+Configuration specifies the hostname, SSID and AP client limit (1–4); the
+password comes from `NetworkSettings`. The AP always uses WPA2 and address
+`192.168.4.1/24`. The hostname is exposed through the snapshot for application
+mDNS; the component does not configure mDNS. SSID/hostname and password are
+validated before the radio starts. Passwords are excluded from snapshots,
+observers and logs. `WifiStatus::intentional_reconnect` marks station recovery
+after intentional reconfiguration or lost network events and clears on IP
+acquisition. It can suppress false connection-loss events.
 
-Необязательный observer регистрируется при создании и живёт дольше владельца.
-Он вызывается после публикации snapshot и вне mutex, включая первое состояние;
-может читать snapshot, но не должен блокировать owner, вызывать `poll`, получение
-hold или уничтожение объекта. Из сетевых данных он получает только состояние
-индикации и факт работы AP.
+An optional observer is registered at creation and outlives the owner. It runs
+after snapshot publication and outside the mutex, including for the initial
+state. It may read the snapshot, but must not block the owner, call `poll`,
+acquire a hold or destroy the object. Its network data is limited to indicator
+state and whether the AP is running.
 
-`reserve` резервирует сетевую команду, а `finish_response` активирует её только
-после успешной отправки ответа пользователю. `begin_hold` выдаёт токен, если
-радио находится в стабильном состоянии, и блокирует сетевые переходы; в конце
-вызовите `end_hold` с тем же токеном. Устаревший токен не снимает новый hold.
-Во время hold обработка Wi-Fi событий и срок жизни recovery AP приостановлены.
-`begin_background_work`/`end_background_work` обеспечивают исключение с hold;
-их нужно вызывать в owner task вне `poll`.
+`reserve` reserves a network command; `finish_response` activates it only after
+the response is successfully sent. `begin_hold` issues a token when the radio is
+stable and blocks network transitions; call `end_hold` with the same token when
+finished. A stale token cannot release a newer hold. Wi-Fi event processing and
+the recovery AP lifetime are suspended during a hold.
+`begin_background_work`/`end_background_work` provide mutual exclusion with a
+hold and must be called in the owner task outside `poll`.
 
-## Проверка
+## Tests
 
 ```sh
 cmake -S components/device_network -B /tmp/device-network-build
@@ -59,7 +60,7 @@ cmake --build /tmp/device-network-build
 ctest --test-dir /tmp/device-network-build --output-on-failure
 ```
 
-Host-тесты запускают production owner с подменёнными ESP-IDF/FreeRTOS функциями.
-`examples/network_smoke` показывает подключение компонента в ESP-IDF. Для запуска
-на плате задайте в `menuconfig` пароль AP; по умолчанию пример не запускает AP
-с недопустимым паролем. Пример не содержит веб-панели настройки.
+Host tests run the production owner with substitute ESP-IDF/FreeRTOS functions.
+`examples/network_smoke` demonstrates ESP-IDF integration. Set an AP password
+in `menuconfig` before running on a board; the example does not start the AP
+with an invalid default password. It does not include a web setup interface.

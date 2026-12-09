@@ -1,42 +1,42 @@
 # Device time
 
-Компонент предоставляет монотонное время с момента запуска, признак
-синхронизации UTC и ESP-IDF адаптер SNTP. До первого уведомления SNTP UTC
-неизвестно; после него используется текущее системное время, включая его
-коррекции. Возраст последней синхронизации вычисляется по монотонным часам.
+This component provides monotonic time since boot, a UTC synchronization flag
+and an ESP-IDF SNTP adapter. UTC is unknown until the first SNTP notification;
+afterward the current system time is used, including corrections. The age of the
+last synchronization is measured using the monotonic clock.
 
-## Использование на ESP-IDF
+## Using ESP-IDF
 
-После инициализации ESP-NETIF и цикла событий вызовите
-`device_time::SntpService::instance().start()`. По умолчанию используется
-`pool.ntp.org`; строку другого сервера можно передать в `start`. Запуск не ждёт
-синхронизации. `snapshot()` возвращает время запуска, необязательный UTC и
-необязательный возраст синхронизации в миллисекундах.
+After initializing ESP-NETIF and the event loop, call
+`device_time::SntpService::instance().start()`. The default server is
+`pool.ntp.org`; pass another server string to `start` if needed. Startup does
+not wait for synchronization. `snapshot()` returns uptime, optional UTC and
+optional synchronization age in milliseconds.
 
-`SntpService` — единственный process-lifetime владелец ESP-NETIF SNTP. Повторный
-запуск с тем же сервером идемпотентен; другой сервер и параллельный запуск во
-время инициализации отклоняются. Если SNTP уже принадлежит другому коду,
-инициализация завершается ошибкой и компонент его не останавливает. Другие
-подсистемы не должны самостоятельно изменять или останавливать SNTP после
-успешного запуска компонента. `reconfigure(server)` останавливает прежний клиент и
-запускает новый без перезагрузки; ранее известное UTC сохраняется.
-`attempt_synchronized()` показывает уведомление синхронизации после последней
-настройки; `attempt_age_ms()` — возраст попытки по монотонным часам. Адрес
-сохраняет приложение и передаёт в `start()` при следующем запуске. Имена и
-IPv4-адреса проверяет `device_time::valid_server()` из `device_time/server.hpp`.
-Сервис не ждёт ответа в `start` или `reconfigure`; после тайм-аута устройство
-может синхронизироваться позже. При быстрой смене DNS-серверов запоздавший ответ
-предыдущего сервера может быть принят штатным SNTP-клиентом ESP-IDF.
-Другие владельцы SNTP должны согласовывать инициализацию с этим сервисом:
-проверка уже запущенного клиента не является межмодульной блокировкой.
+`SntpService` is the sole process-lifetime owner of ESP-NETIF SNTP. Repeated
+startup with the same server is idempotent; another server and concurrent startup
+during initialization are rejected. If other code already owns SNTP,
+initialization fails without stopping it. Other subsystems must not change or
+stop SNTP after this component starts successfully. `reconfigure(server)` stops
+the previous client and starts another without rebooting; previously known UTC
+is retained. `attempt_synchronized()` indicates a synchronization notification
+after the latest configuration; `attempt_age_ms()` reports its age using the
+monotonic clock. The application stores the server address and passes it to
+`start()` on the next boot. `device_time::valid_server()` in
+`device_time/server.hpp` validates hostnames and IPv4 addresses.
+Neither `start` nor `reconfigure` waits for a response; synchronization may occur
+after a timeout. When changing DNS servers quickly, ESP-IDF's SNTP client may
+accept a delayed response from the previous server. Other SNTP owners must
+coordinate initialization with this service: checking for an already running
+client is not an inter-module lock.
 
-SNTP не аутентифицирует сетевой источник времени. Компонент не управляет
-часовыми поясами и не использует UTC для таймеров управления оборудованием.
+SNTP does not authenticate the network time source. The component does not
+manage time zones or use UTC for hardware control timers.
 
-Пример сборки ESP32-C3: `idf.py -C examples/time_smoke build`. Приложению нужны
-сетевой интерфейс и подключение к сети; пример сам Wi-Fi не настраивает.
+ESP32-C3 example: `idf.py -C examples/time_smoke build`. The application needs a
+network interface and connection; the example does not configure Wi-Fi itself.
 
-## Проверка без ESP-IDF
+## Tests without ESP-IDF
 
 ```sh
 cmake -S components/device_time -B /tmp/device-time-build
@@ -44,5 +44,5 @@ cmake --build /tmp/device-time-build
 ctest --test-dir /tmp/device-time-build --output-on-failure
 ```
 
-Тесты запускают production-код SNTP адаптера с подменёнными ESP-функциями;
-сетевые запросы не выполняются.
+Tests run the production SNTP adapter with substitute ESP functions; no network
+requests are made.

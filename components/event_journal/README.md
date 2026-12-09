@@ -1,59 +1,58 @@
 # Event journal
 
-Компонент хранит ограниченный журнал событий, управляет курсорами, ротацией,
-очередью и подпиской. Ядро не зависит от Finger Gate, HTTPS, токенов, ESP-IDF
-или конкретных типов событий. Для ESP-IDF есть отдельное подключение через
-`CMakeLists.txt`; приложение передаёт реализацию `Storage`.
+This component stores a bounded event journal and manages cursors, rotation,
+queueing and subscription. Its core is independent of Finger Gate, HTTPS,
+tokens, ESP-IDF and specific event types. ESP-IDF integration is provided through
+`CMakeLists.txt`; the application supplies a `Storage` implementation.
 
-## Данные и совместимость
+## Data and compatibility
 
-Текущий профиль хранения использует секторы по 4096 байт, записи по 512 байт и
-раздел размером 67 секторов. У записи есть `Cursor` и массив байтов. Ядро
-резервирует байты `0–5` (идентификатор и версия формата), `12–23` (курсор) и
-`508–511` (CRC); приложение кодирует свои поля в остальных байтах. Формат
-метаданных и кадра совместим с существующей прошивкой Finger Gate.
-Если метаданные не распознаны, инициализация проверяет весь раздел: непустой
-раздел возвращает `Corrupt` без стирания, а новый пустой раздел инициализируется.
-Прежние версии прошивок могли стирать раздел с нераспознанными метаданными;
-обновление не меняет поведение уже установленной старой версии при откате.
+The current storage profile uses 4096-byte sectors, 512-byte records and a
+67-sector partition. Each record has a `Cursor` and a byte array. The core
+reserves bytes `0–5` (format identifier and version), `12–23` (cursor) and
+`508–511` (CRC); the application encodes its fields in the remaining bytes.
+Metadata and record format are compatible with existing Finger Gate firmware.
+If metadata is unrecognized, initialization checks the entire partition: a
+nonempty partition returns `Corrupt` without erasing it, while a new empty
+partition is initialized. Older firmware versions could erase a partition with
+unrecognized metadata; an upgrade does not change the behavior of an already
+installed old version after rollback.
 
-`Store::append_once` выполняет поиск и запись под одной блокировкой. Повтор
-распознаётся только среди сохранённых записей текущей эпохи; после ротации или
-очистки прежняя запись может отсутствовать. Ошибка записи не гарантирует, что
-событие не сохранилось. Успешный повтор не отправляет повторное уведомление.
+`Store::append_once` searches and writes under one lock. A duplicate is detected
+only among retained records in the current epoch; the previous record may no
+longer exist after rotation or clearing. A write error does not guarantee that
+the event was not stored. A successful duplicate does not send another notice.
 
-`visit_after` передаёт записи по одной, без второй копии всей страницы. Его
-колбэки выполняются под блокировкой хранилища и не должны вызывать его методы.
-`visit_before` читает записи от новых к старым; нулевой курсор начинает с конца.
-`retained_bounds` и `tail_cursor` возвращают границы без загрузки полных записей.
-`snapshot` фиксирует индекс и границы, а `visit_snapshot_after` читает из него
-ограниченные страницы. При перемещении записи после ротации она ищется повторно;
-если запись уже вытеснена или эпоха изменилась, чтение завершается ошибкой.
-Колбэки `visit_snapshot_after` также выполняются под блокировкой: сетевую
-отправку следует выполнять после возврата метода.
-Колбэки `Publisher` могут отписаться, но не должны синхронно повторно вызывать
-публикацию, очистку или регистрацию подписки.
+`visit_after` delivers records one at a time without a second copy of the full
+page. Its callbacks run under the store lock and must not call store methods.
+`visit_before` reads newest to oldest; a zero cursor starts at the end.
+`retained_bounds` and `tail_cursor` return boundaries without loading full records.
+`snapshot` captures an index and boundaries; `visit_snapshot_after` reads bounded
+pages from it. A record moved by rotation is located again; reading fails if it
+has been evicted or the epoch has changed. `visit_snapshot_after` callbacks also
+run under the lock: perform network sends after the method returns.
+`Publisher` callbacks may unsubscribe, but must not synchronously re-enter
+publication, clearing or subscription registration.
 
-Общие коды событий и причин OTA определены в `include/event_journal/events.hpp`.
-Их числовые значения стабильны. Проектные события задаются приложением и не
-являются зависимостями компонента.
+Common event and OTA reason codes are defined in `include/event_journal/events.hpp`.
+Their numeric values are stable. Application-specific events are defined by the
+application and are not component dependencies.
 
-`codec.hpp` предоставляет совместимый с Finger Gate кодек v1; неизвестные
-версии расширений игнорируются без потери базовых полей. Значение
-`kUnknownElapsedMs` означает, что время с момента запуска неизвестно, например
-при переносе старого OTA snapshot. Старые прошивки, отображавшие поле uptime
-без проверки этого значения, не умеют показать такую запись как неизвестную.
-Не используйте импорт с этим маркером, если старая версия устройства читает
-журнал и обязана корректно отображать импортированные записи.
+`codec.hpp` provides a Finger Gate-compatible v1 codec; unknown extension
+versions are ignored without losing base fields. `kUnknownElapsedMs` means uptime
+is unknown, for example when importing an old OTA snapshot. Old firmware that
+displayed uptime without checking this value cannot show such a record as
+unknown. Do not use imports with this marker when an older device version reads
+the journal and must display imported records correctly.
 
-`EspStorage` работает с заданным именем раздела ESP-IDF и не стирает его при
-создании. `NetworkTransitions` определяет устойчивые переходы с настраиваемыми
-задержкой и минимальным интервалом. Первое подключение и намеренные сетевые
-операции не создают событие потери связи. Передавайте `intentional=true` при
-известной перенастройке; запись во flash выполняется вызывающим кодом вне
-сетевых callback. Выбирайте интервалы с учётом нагрузки flash и приложения.
+`EspStorage` uses the specified ESP-IDF partition name and does not erase it on
+creation. `NetworkTransitions` detects stable transitions with configurable
+delay and minimum interval. The first connection and intentional network
+operations do not create a connection-loss event. Pass `intentional=true` for a
+known reconfiguration; the caller writes to flash outside network callbacks.
+Choose intervals appropriate for flash wear and the application.
 
-## Проверка на компьютере
+## Host tests
 
 ```sh
 cmake -S components/event_journal -B /tmp/event-journal-build

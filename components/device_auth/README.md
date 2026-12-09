@@ -1,39 +1,39 @@
 # Device authentication
 
-Компонент реализует одну учётную запись администратора, парольный verifier,
-сессии, CSRF-токены и ограничение попыток входа. Он не зависит от HTTP, TLS,
-конкретного хранилища или Finger Gate. Правила доступа конкретного приложения и
-авторизация внешнего хаба определяются приложением.
+This component implements one administrator account, a password verifier,
+sessions, CSRF tokens and login attempt limits. It does not depend on HTTP, TLS,
+a particular storage implementation or Finger Gate. The application defines
+its own access policy and external hub authorization.
 
-Приложение передаёт `CredentialStorage`, имя пользователя и начальный пароль.
-В библиотеке нет начального пароля по умолчанию. При обязательной смене пароль
-может быть временным; иначе требуется не менее 12 байт. Формат verifier v1:
-версия, флаг обязательной смены, 16 байт соли и 32 байта PBKDF2-HMAC-SHA256
-с 60000 итерациями. Хранилище приложения выбирает собственный ключ и namespace.
+The application supplies `CredentialStorage`, a username and an initial password.
+The library has no default initial password. A temporary password is allowed
+when a change is mandatory; otherwise at least 12 bytes are required. The v1
+verifier contains a version, a mandatory-change flag, a 16-byte salt and a
+32-byte PBKDF2-HMAC-SHA256 value with 60000 iterations. Application storage
+chooses its own key and namespace.
 
-Все экземпляры, работающие с одними credentials, используют один
-`StorageFaultLatch`, живущий до перезагрузки. Неоднозначная ошибка записи
-закрывает доступ и инвалидирует сессии до перезагрузки и новой инициализации
-хранилища. Простое повторное чтение не подтверждает долговечность записи.
-Методы сервиса и его storage вызываются сериализованно; объекты storage и latch
-живут дольше сервиса.
+All instances using the same credentials share one `StorageFaultLatch` until
+reboot. An ambiguous write failure blocks access and invalidates sessions until
+reboot and storage reinitialization. Readback alone does not establish durability.
+Calls to the service and its storage are serialized; the storage and latch
+outlive the service.
 
-## Случайные значения на ESP-IDF
+## Random values on ESP-IDF
 
-До запуска задач, которые могут использовать RF или ADC, приложение вызывает
-`device_auth::crypto::initialize_entropy_before_radio()`. Компонент кратковременно
-включает аппаратный источник энтропии и инициализирует CTR-DRBG; затем он не
-зависит от работы Wi-Fi. После ошибки инициализации или генерации случайные
-данные недоступны до перезапуска. Не включайте одновременно RF, ADC или другой
-потребитель этого источника энтропии во время инициализации.
+Before starting tasks that may use RF or ADC, call
+`device_auth::crypto::initialize_entropy_before_radio()`. The component briefly
+enables the hardware entropy source and initializes CTR-DRBG; it does not depend
+on Wi-Fi afterward. Random data remains unavailable until restart after an
+initialization or generation failure. Do not enable RF, ADC or another consumer
+of this entropy source concurrently with initialization.
 
-На ESP генерация ограничена миллионом вызовов DRBG на загрузку. После достижения
-лимита новые секреты не выдаются до перезагрузки; один вход создаёт два секрета.
-Для host-тестов используется OpenSSL. `examples/auth_smoke` показывает
-подключение ESP-компонента с временным хранилищем: для запуска в `menuconfig`
-нужно явно задать начальный пароль. Пример не предоставляет HTTP-интерфейс.
+On ESP, generation is limited to one million DRBG calls per boot. After the limit
+is reached no new secrets are issued until reboot; one login creates two secrets.
+Host tests use OpenSSL. `examples/auth_smoke` demonstrates the ESP component with
+temporary storage: set the initial password explicitly in `menuconfig` to run it.
+The example does not provide an HTTP interface.
 
-## Проверка на компьютере
+## Host tests
 
 ```sh
 cmake -S components/device_auth -B /tmp/device-auth-build
@@ -41,5 +41,5 @@ cmake --build /tmp/device-auth-build
 ctest --test-dir /tmp/device-auth-build --output-on-failure
 ```
 
-Нужны заголовки OpenSSL и потоковая библиотека; тесты ESP-генератора выполняют
-production-код с подменёнными mbedTLS и аппаратным источником.
+OpenSSL headers and a threading library are required. ESP generator tests run
+production code with substitute mbedTLS and hardware entropy sources.

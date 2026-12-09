@@ -1,45 +1,46 @@
 # Managed device: ESP32-C3
 
-Пример объединяет постоянные NVS-настройки сети, administrator auth, TLS,
-recovery AP и OTA. Он рассчитан на ESP-IDF 5.5.3 и ESP32-C3 с 4 MB flash;
-таблица разделов содержит два OTA-слота. Инициализация NVS не стирает данные
-автоматически. Проект использует namespace `dev_example`; пространство NVS
-общего раздела всё равно ограничено, поэтому namespace не изолирует ёмкость.
+This example combines persistent NVS network settings, administrator auth,
+TLS, a recovery AP and OTA. It targets ESP-IDF 5.5.3 and an ESP32-C3 with 4 MB
+flash; its partition table has two OTA slots. NVS initialization does not erase
+data automatically. The `dev_example` namespace does not isolate capacity: the
+shared NVS partition remains limited.
 
-## Сборка и настройка
+## Build and configuration
 
-Активируйте ESP-IDF и задайте в `idf.py menuconfig` раздел **Managed device
-example**: hostname, SSID и пароль recovery AP, имя администратора и начальный
-пароль. Пароль AP должен быть длиной 8–63 печатных ASCII-символа. Пустые
-пароли оставлены для сборки в CI: на чистом устройстве они не запускают портал.
-Первый вход требует смены начального пароля администратора.
+Activate ESP-IDF and set the **Managed device example** options in
+`idf.py menuconfig`: hostname, recovery AP SSID and password, administrator
+username and initial password. The AP password must be 8–63 printable ASCII
+characters. Empty passwords are provided for CI builds: they do not start the
+portal on a clean device. The initial administrator password must be changed
+at first login.
 
-`sdkconfig` и собранный образ содержат заданные bootstrap credentials; храните
-их как секреты и не публикуйте. Перед производственным использованием следует
-определить собственную политику provisioning, хранения секретов и защиты flash.
-Инициализация DRBG выполняется до включения радио, TLS identity сохраняется в
-NVS и не заменяется автоматически при повреждённой записи.
+`sdkconfig` and the built image contain the configured bootstrap credentials;
+keep them secret and do not publish them. Before production use, define your own
+provisioning, secret storage and flash protection policy. DRBG is initialized
+before the radio is enabled; TLS identity is stored in NVS and is not replaced
+automatically if its record is corrupt.
 
 ```sh
 idf.py -C examples/managed_device menuconfig
 idf.py -C examples/managed_device build
 ```
 
-Собирайте и устанавливайте пример только на предназначенную для этого плату с
-совместимой таблицей разделов. Стандартная команда полной прошивки может менять
-bootloader и таблицу разделов: при сохранении существующего устройства сначала
-согласуйте отдельную последовательность записи и восстановления.
+Build and install the example only on a designated board with a compatible
+partition table. The standard full-flash command may change the bootloader and
+partition table; to preserve an existing device, first establish a separate
+flashing and recovery procedure.
 
-Подключитесь к указанной recovery AP, откройте `https://192.168.4.1/`, войдите,
-смените начальный пароль и укажите SSID/пароль STA. После перезагрузки сеть
-подключается из NVS. HTTPS использует self-signed certificate. Страница состояния
-показывает текущий OTA-слот; при первом запуске без OTA metadata нажмите
-«Confirm current firmware», прежде чем загружать образ. OTA требует подтверждённой
-прошивки, сохраняет сетевой hold и выполняет boot validation после reboot.
-Пример хранит события запуска, устойчивых сетевых переходов и OTA в разделе
-`audit`. Последний OTA snapshot в NVS сохраняется для совместимости со старой
-прошивкой и идемпотентно переносится в историю; более старые попытки,
-произведённые старой прошивкой, восстановить нельзя. Первое подключение и
-намеренная перенастройка не считаются потерей связи. Интервалы в примере —
-начальные значения, их необходимо измерить для конкретного устройства.
-API работы приложения с датчиками или записью счётчиков здесь не определены.
+Connect to the configured recovery AP, open `https://192.168.4.1/`, sign in,
+change the initial password and enter the STA SSID/password. After reboot, the
+network connects using NVS settings. HTTPS uses a self-signed certificate. The
+status page shows the current OTA slot; on first startup without OTA metadata,
+select **Confirm current firmware** before uploading an image. OTA requires
+confirmed firmware, retains a network hold and performs boot validation after
+reboot. The example stores boot, stable network transition and OTA events in
+the `audit` partition. The latest OTA snapshot in NVS is retained for old
+firmware compatibility and imported idempotently into history; older attempts
+made by old firmware cannot be recovered. The initial connection and intentional
+reconfiguration are not treated as connection loss. The example intervals are
+starting values and must be measured for the actual device. This example does
+not define application APIs for sensors or meter recording.

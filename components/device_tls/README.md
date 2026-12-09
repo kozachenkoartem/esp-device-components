@@ -1,16 +1,16 @@
 # device_tls
 
-Хранит пару сертификата и закрытого ключа в version-1 blob и проверяет их
-соответствие. `Identity` принимает storage, имя ключа, DNS-имя, организацию и
-криптографический backend; `EspBackend` генерирует P-256 self-signed certificate.
-Существующий повреждённый blob не заменяется новым сертификатом автоматически.
+Stores a certificate and private key in a version-1 blob and verifies that they
+match. `Identity` takes storage, a key name, DNS name, organization and crypto
+backend; `EspBackend` generates a self-signed P-256 certificate. An existing
+corrupt blob is not automatically replaced with a new certificate.
 
-До включения радио приложение вызывает `device_auth::crypto::initialize_entropy_before_radio()`.
-Все `Identity` для одного хранилища разделяют `StorageFaultLatch` до reboot:
-ошибка записи identity блокирует её повторное использование, поскольку readback
-не доказывает сохранность. Storage и backend живут дольше identity; доступ к
-одной identity сериализуется приложением. Переданные HTTPS серверу сертификат
-и ключ должны оставаться живыми до остановки сервера и завершения handlers.
+Before enabling the radio, call `device_auth::crypto::initialize_entropy_before_radio()`.
+All `Identity` instances for the same storage share a `StorageFaultLatch` until
+reboot: a failed identity write blocks reuse because readback does not establish
+durability. Storage and backend must outlive the identity, and the application
+must serialize access to each identity. The certificate and key passed to the
+HTTPS server must remain alive until the server stops and its handlers finish.
 
 ```sh
 cmake -S components/device_tls -B /tmp/device-tls-build
