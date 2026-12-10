@@ -30,6 +30,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "portal_settings.hpp"
 
 #include <memory>
 #include <new>
@@ -218,6 +219,8 @@ extern "C" void app_main()
     static device_network::NetworkOwner network(settings);
     if (network.start({CONFIG_MANAGED_DEVICE_HOSTNAME, CONFIG_MANAGED_DEVICE_AP_SSID}) != ESP_OK) { boot_guard.fail(); return; }
     boot_guard.ready(kNetworkReady);
+    static managed_example::PortalSettings portal_settings(storage, network, restart_policy, CONFIG_MANAGED_DEVICE_HOSTNAME);
+    portal_settings.start();
     static device_tls::StorageFaultLatch tls_latch;
     static device_tls::EspBackend tls_backend;
     static device_tls::Identity identity(tls_backend, tls_latch);
@@ -248,7 +251,7 @@ extern "C" void app_main()
     static device_web::NetworkHttp network_http(auth_http, app, {1024, 1024});
     static device_web::Management management(auth_http, network_http, app,
                                                {device_web::default_page(), 1024, kUploadConfig, device_web::default_stylesheet(),
-                                                history_ready ? &journal_port : nullptr, {}, {}});
+                                                history_ready ? &journal_port : nullptr, {}, {}, &portal_settings, &portal_settings});
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
     config.httpd.max_uri_handlers = device_web::Management::kRouteCount;
     config.httpd.max_open_sockets = 2;
@@ -268,6 +271,7 @@ extern "C" void app_main()
     event_journal::NetworkTransitions transitions(kNetworkSettleMs, kNetworkEventIntervalMs);
     for (;;) {
         network.poll();
+        portal_settings.poll();
         const auto now = static_cast<uint64_t>(esp_timer_get_time() / 1000);
         if (history_ready && now >= next_network_observation) {
             const auto state = network.snapshot().status;

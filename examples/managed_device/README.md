@@ -44,3 +44,28 @@ made by old firmware cannot be recovered. The initial connection and intentional
 reconfiguration are not treated as connection loss. The example intervals are
 starting values and must be measured for the actual device. This example does
 not define application APIs for sensors or meter recording.
+
+## Time and MQTT
+
+The authenticated management page includes Time and MQTT settings. The default
+time server is `pool.ntp.org`; changing it saves the value in NVS and applies it
+without reboot. Time is unknown until synchronization succeeds.
+
+MQTT is disabled until configured. Enter a broker, port, username, password and
+topic prefix in the management page. The password is never returned by the API;
+leaving it unchanged preserves the saved value. Saving settings restarts the
+device after the response, then starts the MQTT transport with those settings.
+The configured hostname is used as the MQTT client ID and must be unique at the
+broker. The example publishes retained online/offline availability to
+`<topic_prefix>/availability`; it does not publish sensor measurements.
+MQTT uses unencrypted TCP as described in the `device_mqtt` component README.
+The time and MQTT records share the example's NVS namespace with other settings;
+storage errors are reported rather than automatically clearing the partition.
+
+The settings codec has a host test:
+
+```sh
+cmake -S examples/managed_device/tests -B /tmp/managed-device-tests
+cmake --build /tmp/managed-device-tests
+ctest --test-dir /tmp/managed-device-tests --output-on-failure
+```
