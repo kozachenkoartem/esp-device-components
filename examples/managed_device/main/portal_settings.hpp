@@ -19,6 +19,7 @@ public:
                    device_web::RestartPolicy& restart, std::string hostname);
     void start();
     void poll();
+    bool publish_state(const std::string& payload);
     device_web::TimeStatus time_status() override;
     device_web::TimeSaveResult save(const std::string& server) override;
     device_web::MqttStatus mqtt_status() override;

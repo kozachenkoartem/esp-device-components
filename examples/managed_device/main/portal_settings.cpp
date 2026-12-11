@@ -60,6 +60,13 @@ void PortalSettings::poll()
                        static_cast<uint64_t>(esp_timer_get_time() / 1000));
 }
 
+bool PortalSettings::publish_state(const std::string& payload)
+{
+    std::lock_guard<std::mutex> guard(mutex_);
+    if (!mqtt_.enabled || !mqtt_client_.diagnostics().connected) return false;
+    return mqtt_client_.publish({mqtt_.topic_prefix + "/state", payload, true, 1}) == device_mqtt::PublishResult::Accepted;
+}
+
 device_web::TimeStatus PortalSettings::time_status()
 {
     std::lock_guard<std::mutex> guard(mutex_);

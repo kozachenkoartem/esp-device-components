@@ -35,6 +35,28 @@
 #include <memory>
 #include <new>
 
+#ifndef MANAGED_DEVICE_PREPARE_RESTART
+#define MANAGED_DEVICE_PREPARE_RESTART() true
+#endif
+#ifndef MANAGED_DEVICE_INITIALIZE
+#define MANAGED_DEVICE_INITIALIZE() true
+#endif
+#ifndef MANAGED_DEVICE_READY
+#define MANAGED_DEVICE_READY(settings) ((void)0)
+#endif
+#ifndef MANAGED_DEVICE_POLL
+#define MANAGED_DEVICE_POLL(now) ((void)0)
+#endif
+#ifndef MANAGED_DEVICE_EXTENSION
+#define MANAGED_DEVICE_EXTENSION std::string_view{}
+#endif
+#ifndef MANAGED_DEVICE_EXTRA_ROUTES
+#define MANAGED_DEVICE_EXTRA_ROUTES 0
+#endif
+#ifndef MANAGED_DEVICE_REGISTER_EXTRA
+#define MANAGED_DEVICE_REGISTER_EXTRA(server, auth) true
+#endif
+
 namespace {
 constexpr char kLogTag[] = "managed_device";
 constexpr char kNamespace[] = "dev_example";
@@ -72,7 +94,7 @@ event_journal::Record system_event(event_journal::CommonEvent code, uint16_t rea
     return event_journal::encode_event(event);
 }
 
-bool prepare_restart(void*) { return true; }
+bool prepare_restart(void*) { return MANAGED_DEVICE_PREPARE_RESTART(); }
 device_web::RestartPolicy restart_policy{prepare_restart, nullptr, 30000, 1000, 500};
 device_ota::EspBootGuard boot_guard(kRequired, kBootDeadlineMs, prepare_restart, nullptr);
 
@@ -83,7 +105,13 @@ public:
     bool pending_verification() override { return boot_guard.pending(); }
     bool acquire_hold() override { token_ = network_.begin_hold(); return token_ != 0; }
     void release_hold() override { if (token_) network_.end_hold(token_); }
-    device_ota::OtaTarget& ota_target() override { return target_; }
+    device_ota::OtaTarget& ota_target() override {
+#ifdef MANAGED_DEVICE_OTA_TARGET
+        return MANAGED_DEVICE_OTA_TARGET;
+#else
+        return target_;
+#endif
+    }
     uint64_t now_ms() override { return static_cast<uint64_t>(esp_timer_get_time() / 1000); }
     void inhibit(bool) override {}
     bool start_restart() override {
@@ -96,6 +124,9 @@ private:
     void notify(device_web::RestartCommand command) { xTaskNotify(task_, static_cast<uint32_t>(command), eSetValueWithOverwrite); }
     device_network::NetworkOwner& network_;
     device_ota::EspOtaTarget target_;
+#ifdef MANAGED_DEVICE_OTA_MEMBER
+    MANAGED_DEVICE_OTA_MEMBER
+#endif
     uint32_t token_ = 0;
     TaskHandle_t task_ = nullptr;
 };
@@ -186,7 +217,7 @@ public:
                     else if (state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED) observed = device_ota::BootState::Invalid;
                 }
                 const auto result = device_ota::reconcile(journal_, audit_, running->subtype, selected->subtype, observed, now_ms());
-                if (result == device_ota::RecoveryResult::RestartRequired) esp_restart();
+                if (result == device_ota::RecoveryResult::RestartRequired && prepare_restart(nullptr)) esp_restart();
             }
         }
         network_.end_background_work();
@@ -207,6 +238,7 @@ extern "C" void app_main()
     if (!device_auth::crypto::initialize_entropy_before_radio()) { boot_guard.fail(); return; }
     static device_storage::NvsStore storage(kNamespace);
     if (storage.initialize() != device_storage::Result::Ok) { boot_guard.fail(); return; }
+    if (!MANAGED_DEVICE_INITIALIZE()) { boot_guard.fail(); return; }
     boot_guard.ready(kStorageReady);
     static device_auth::KvCredentialStorage credentials(storage, "admin_auth");
     static device_auth::StorageFaultLatch auth_latch;
@@ -221,6 +253,7 @@ extern "C" void app_main()
     boot_guard.ready(kNetworkReady);
     static managed_example::PortalSettings portal_settings(storage, network, restart_policy, CONFIG_MANAGED_DEVICE_HOSTNAME);
     portal_settings.start();
+    MANAGED_DEVICE_READY(portal_settings);
     static device_tls::StorageFaultLatch tls_latch;
     static device_tls::EspBackend tls_backend;
     static device_tls::Identity identity(tls_backend, tls_latch);
@@ -251,9 +284,9 @@ extern "C" void app_main()
     static device_web::NetworkHttp network_http(auth_http, app, {1024, 1024});
     static device_web::Management management(auth_http, network_http, app,
                                                {device_web::default_page(), 1024, kUploadConfig, device_web::default_stylesheet(),
-                                                history_ready ? &journal_port : nullptr, {}, {}, &portal_settings, &portal_settings});
+                                                history_ready ? &journal_port : nullptr, {}, MANAGED_DEVICE_EXTENSION, &portal_settings, &portal_settings});
     httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
-    config.httpd.max_uri_handlers = device_web::Management::kRouteCount;
+    config.httpd.max_uri_handlers = device_web::Management::kRouteCount + MANAGED_DEVICE_EXTRA_ROUTES;
     config.httpd.max_open_sockets = 2;
     config.httpd.max_resp_headers = 12;
     config.httpd.stack_size = 12288;
@@ -264,6 +297,7 @@ extern "C" void app_main()
     httpd_handle_t server = nullptr;
     if (httpd_ssl_start(&server, &config) != ESP_OK) { boot_guard.fail(); return; }
     if (management.register_routes(server) != ESP_OK) { httpd_ssl_stop(server); boot_guard.fail(); return; }
+    if (!MANAGED_DEVICE_REGISTER_EXTRA(server, auth_http)) { httpd_ssl_stop(server); boot_guard.fail(); return; }
     boot_guard.ready(kWebReady);
     ESP_LOGI(kLogTag, "HTTPS management ready");
     uint64_t next_recovery = 0;
@@ -273,6 +307,7 @@ extern "C" void app_main()
         network.poll();
         portal_settings.poll();
         const auto now = static_cast<uint64_t>(esp_timer_get_time() / 1000);
+        MANAGED_DEVICE_POLL(now);
         if (history_ready && now >= next_network_observation) {
             const auto state = network.snapshot().status;
             const bool intentional = state.trial || state.maintenance || state.maintenance_entering || state.ap_closing ||
