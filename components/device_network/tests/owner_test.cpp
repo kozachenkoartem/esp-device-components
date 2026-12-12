@@ -348,6 +348,41 @@ void check_ap_password_radio_restart()
     require(settings.saved.ssid == "old" && settings.saved.password == "old-password",
             "AP password update keeps saved station credentials");
 }
+
+void check_rssi()
+{
+    static Settings settings;
+    settings.wifi_result = SettingsResult::Ok;
+    static NetworkOwner owner(settings);
+    require(owner.start({"device-0001", "TestAP"}) == ESP_OK, "saved network starts");
+    require(!owner.snapshot().rssi_dbm, "RSSI unavailable before connection");
+    owner.poll();
+    const std::array<uint8_t, 6> mac{1, 2, 3, 4, 5, 6};
+    fake_network::connected("old", mac);
+    fake_network::got_ip(0x0a000002);
+    fake_network::now_us = 201000;
+    owner.poll();
+    require(owner.snapshot().rssi_dbm == -55, "connected RSSI published");
+    fake_network::rssi = -72;
+    fake_network::now_us += 201000;
+    owner.poll();
+    require(owner.snapshot().rssi_dbm == -72, "RSSI refreshed");
+    fake_network::fail_operation = "ap_info";
+    fake_network::now_us += 201000;
+    owner.poll();
+    require(!owner.snapshot().rssi_dbm, "RSSI unavailable after driver error");
+    fake_network::fail_operation.clear();
+    fake_network::bssid = {6, 5, 4, 3, 2, 1};
+    fake_network::now_us += 201000;
+    owner.poll();
+    require(!owner.snapshot().rssi_dbm, "unmatched association cannot supply RSSI");
+    fake_network::bssid = mac;
+    fake_network::disconnected("old", mac);
+    fake_network::now_us += 201000;
+    owner.poll();
+    require(!owner.snapshot().rssi_dbm && !owner.snapshot().status.connected,
+            "disconnect clears RSSI");
+}
 }
 
 int main(int argc, char** argv)
@@ -365,6 +400,7 @@ int main(int argc, char** argv)
     else if (mode == "observer") check_blocking_observer_snapshot();
     else if (mode == "ap_password") check_ap_password_radio_restart();
     else if (mode == "retry_connect") check_saved_connection_driver_retry();
+    else if (mode == "rssi") check_rssi();
     else if (mode == "register_ip" || mode == "wifi_start" || mode == "dhcp_start" ||
              mode == "event_loop" || mode == "queue_create") check_partial_start_failure(mode);
     else std::abort();

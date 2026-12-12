@@ -38,6 +38,11 @@ observers and logs. `WifiStatus::intentional_reconnect` marks station recovery
 after intentional reconfiguration or lost network events and clears on IP
 acquisition. It can suppress false connection-loss events.
 
+`NetworkSnapshot::rssi_dbm` is an optional station signal strength in dBm,
+refreshed with the network snapshot. It is absent when disconnected, when the
+driver cannot provide a reading, or when the association cannot be verified.
+It is a recent sample rather than a synchronous radio query by the caller.
+
 An optional observer is registered at creation and outlives the owner. It runs
 after snapshot publication and outside the mutex, including for the initial
 state. It may read the snapshot, but must not block the owner, call `poll`,

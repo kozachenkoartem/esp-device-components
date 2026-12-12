@@ -28,6 +28,7 @@ namespace fake_network {
 std::atomic<int64_t> now_us{0};
 std::vector<std::string> calls;
 bool station_connected = false;
+int8_t rssi = -55;
 std::array<uint8_t, 6> bssid{};
 bool inject_after_queue_check = false;
 std::string fail_operation;
@@ -139,8 +140,10 @@ esp_err_t esp_wifi_disconnect() { return fake_network::station_connected ? ESP_O
 esp_err_t esp_wifi_connect() { fake_network::calls.push_back("wifi_connect"); return fake_network::fail_operation == "wifi_connect" ? ESP_FAIL : ESP_OK; }
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t* record)
 {
+    if (fake_network::fail_operation == "ap_info") return ESP_FAIL;
     if (!fake_network::station_connected) return ESP_ERR_WIFI_NOT_CONNECT;
     std::memcpy(record->bssid, fake_network::bssid.data(), fake_network::bssid.size());
+    record->rssi = fake_network::rssi;
     return ESP_OK;
 }
 

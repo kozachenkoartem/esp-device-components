@@ -10,7 +10,9 @@ Before login the common page shows only the login form; afterward it provides
 network, OTA, journal and account sections. When `ManagementConfig::time` and
 `ManagementConfig::mqtt` are supplied, Time and MQTT sections are also available;
 without the corresponding port their buttons are hidden and the route returns
-404. `rssi_dbm` in `/api/status` JSON is displayed as Signal in dBm.
+404. `rssi_dbm` in `/api/status` JSON is displayed as Signal in dBm, with an
+indicative label: at least -60 is strong, -75 through -61 is weak, and below
+-75 is very weak. Unknown values show neither the numeric value nor a label.
 
 An application may supply a static `ManagementConfig::extension_script`: its
 `globalThis.deviceExtension(root, call, show)` function is called after login and

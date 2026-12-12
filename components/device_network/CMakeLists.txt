@@ -20,7 +20,7 @@ else()
     target_include_directories(device_network_owner_test PRIVATE tests/fake_esp)
     target_link_libraries(device_network_owner_test PRIVATE device_network Threads::Threads)
     foreach(test_case startup hold timeout late_grant invalid_saved deadline hold_event stale_bssid
-                      retry_connect register_ip wifi_start dhcp_start event_loop queue_create observer ap_password)
+                      retry_connect register_ip wifi_start dhcp_start event_loop queue_create observer ap_password rssi)
         add_test(NAME device_network_owner_${test_case} COMMAND device_network_owner_test ${test_case})
         set_tests_properties(device_network_owner_${test_case} PROPERTIES TIMEOUT 10)
     endforeach()

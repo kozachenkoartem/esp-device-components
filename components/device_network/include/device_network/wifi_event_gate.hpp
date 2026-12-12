@@ -17,6 +17,8 @@ public:
     LinkLoss disconnected(uint32_t sequence, const std::string& ssid, const std::array<uint8_t,6>& bssid);
     bool ready() const { return phase_ == Phase::Ready; }
     bool disconnecting() const { return phase_ == Phase::Disconnecting; }
+    bool matches_association(const std::array<uint8_t,6>& bssid) const
+    { return phase_ == Phase::Associated && bssid == bssid_; }
     uint32_t attempt() const { return attempt_; }
     void invalidate() { phase_ = Phase::Idle; }
 

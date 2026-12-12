@@ -118,9 +118,16 @@ assert.equal(browser.nodes.get('portal').hidden, false, 'menu appears after logi
 browser.networkStatus({state:'connected', ssid:'home', rssi_dbm:-55});
 await browser.nodes.get('refresh').onclick();
 assert.match(browser.nodes.get('networkStatus').textContent, /Signal: -55 dBm/);
+assert.match(browser.nodes.get('networkStatus').textContent, /Signal quality: Strong/);
+for (const [rssi,quality] of [[-60,'Strong'],[-61,'Weak'],[-75,'Weak'],[-76,'Very weak']]) {
+  browser.networkStatus({state:'connected', ssid:'home', rssi_dbm:rssi});
+  await browser.nodes.get('refresh').onclick();
+  assert.ok(browser.nodes.get('networkStatus').textContent.includes('Signal quality: '+quality), `RSSI ${rssi}`);
+}
 browser.networkStatus({state:'connected', ssid:'home', rssi_dbm:null});
 await browser.nodes.get('refresh').onclick();
 assert.doesNotMatch(browser.nodes.get('networkStatus').textContent, /Signal:/);
+assert.doesNotMatch(browser.nodes.get('networkStatus').textContent, /Signal quality:/);
 browser.mqttRestart();
 browser.nodes.get('mqttHost').value='new-broker';
 browser.nodes.get('mqttPassword').value='secret';

@@ -9,6 +9,7 @@ namespace fake_network {
 extern std::atomic<int64_t> now_us;
 extern std::vector<std::string> calls;
 extern bool station_connected;
+extern int8_t rssi;
 extern std::array<uint8_t, 6> bssid;
 extern bool inject_after_queue_check;
 extern std::string fail_operation;

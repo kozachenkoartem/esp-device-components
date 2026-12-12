@@ -289,6 +289,16 @@ void NetworkOwner::publish()
     const auto& status = lifecycle_.status();
     const uint64_t now = now_ms();
     const NetworkNotification notification{status.indication, status.ap_active};
+    std::optional<int8_t> rssi;
+    if (status.connected && !event_overflow_.load() && uxQueueMessagesWaiting(events_) == 0) {
+        wifi_ap_record_t ap{};
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            std::array<uint8_t, 6> bssid{};
+            std::memcpy(bssid.data(), ap.bssid, bssid.size());
+            if (link_.matches_association(bssid) && !event_overflow_.load() &&
+                uxQueueMessagesWaiting(events_) == 0) rssi = ap.rssi;
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_.status = status;
@@ -297,6 +307,7 @@ void NetworkOwner::publish()
         snapshot_.ap_remaining_ms = status.ap_deadline_ms > now ? status.ap_deadline_ms - now : 0;
         snapshot_.command_id = requests_.last_id();
         snapshot_.command_result = requests_.last_result();
+        snapshot_.rssi_dbm = rssi;
     }
     if (observer_) observer_(observer_context_, notification);
 }

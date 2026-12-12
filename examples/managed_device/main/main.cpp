@@ -146,6 +146,7 @@ public:
         const auto snapshot = network_.snapshot();
         const auto& status = snapshot.status;
         return "{\"state\":" + device_web::json_quote(status.state) + ",\"message\":" + device_web::json_quote(status.message) +
+            ",\"rssi_dbm\":" + (snapshot.rssi_dbm ? std::to_string(*snapshot.rssi_dbm) : "null") +
             ",\"sta_ip\":" + device_web::json_quote(status.sta_ip) + ",\"ssid\":" + device_web::json_quote(status.ssid) +
             ",\"hostname\":" + device_web::json_quote(snapshot.hostname) + ",\"ap_ip\":" + device_web::json_quote(device_network::NetworkOwner::kApAddress) +
             ",\"ap_ssid\":" + device_web::json_quote(snapshot.ap_ssid) + ",\"ap_active\":" + (status.ap_active ? "true" : "false") +

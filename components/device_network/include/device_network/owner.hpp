@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "esp_event.h"
@@ -29,6 +30,7 @@ struct NetworkSnapshot {
     uint64_t ap_remaining_ms = 0;
     uint32_t command_id = 0;
     std::string command_result;
+    std::optional<int8_t> rssi_dbm;
 };
 
 // Один process-lifetime owner управляет Wi-Fi; start и poll вызывает один task.
