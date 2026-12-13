@@ -23,7 +23,23 @@ void notify(void* task, device_web::RestartCommand command)
 
 PortalSettings::PortalSettings(device_storage::KeyValueStore& storage, device_network::NetworkOwner& network,
                                device_web::RestartPolicy& restart, std::string hostname)
-    : storage_(storage), network_(network), restart_(restart), hostname_(std::move(hostname)) {}
+    : storage_(storage), network_(network), restart_(restart), hostname_(std::move(hostname)), mqtt_client_id_(hostname_) {}
+
+bool PortalSettings::set_mqtt_event_tap(device_mqtt::EspMqttEventTap* tap)
+{
+    return mqtt_port_.set_event_tap(tap);
+}
+
+void PortalSettings::set_mqtt_client_id(std::string client_id)
+{
+    mqtt_client_id_ = std::move(client_id);
+}
+
+void PortalSettings::require_mqtt_tls(std::string ca_certificate)
+{
+    mqtt_tls_required_ = true;
+    mqtt_ca_certificate_ = std::move(ca_certificate);
+}
 
 bool PortalSettings::save_verified(const char* key, const std::vector<uint8_t>& value)
 {
@@ -47,15 +63,27 @@ void PortalSettings::start()
     if (result == device_storage::Result::Ok) mqtt_error_ = mqtt_storage_error_ = !decode_mqtt_settings(bytes, &mqtt_);
     else if (result != device_storage::Result::NotFound) mqtt_error_ = mqtt_storage_error_ = true;
     if (!mqtt_error_ && mqtt_.enabled) {
-        const device_mqtt::Config config{mqtt_.host, mqtt_.port, mqtt_.username, mqtt_.password,
-            hostname_, mqtt_.topic_prefix + "/availability", "{\"status\":\"offline\"}", 8, 8};
-        if (!mqtt_worker_.start(mqtt_client_) || mqtt_client_.start(config) != device_mqtt::StartResult::Accepted)
-            mqtt_error_ = true;
+        mqtt_start_gate_.arm(mqtt_tls_required_);
+        start_mqtt_if_ready();
     }
+}
+
+void PortalSettings::start_mqtt_if_ready()
+{
+    if (!mqtt_start_gate_.take(device_time::SntpService::instance().attempt_synchronized())) return;
+    device_mqtt::Config config{mqtt_.host, mqtt_.port, mqtt_.username, mqtt_.password,
+        mqtt_client_id_, mqtt_.topic_prefix + "/availability", "{\"status\":\"offline\"}", 8, 8};
+    if (mqtt_tls_required_) {
+        config.transport = device_mqtt::Transport::Tls;
+        config.ca_certificate = mqtt_ca_certificate_;
+    }
+    if (!mqtt_worker_.start(mqtt_client_) || mqtt_client_.start(config) != device_mqtt::StartResult::Accepted)
+        mqtt_error_ = true;
 }
 
 void PortalSettings::poll()
 {
+    start_mqtt_if_ready();
     availability_.poll(mqtt_client_, mqtt_.topic_prefix + "/availability",
                        static_cast<uint64_t>(esp_timer_get_time() / 1000));
 }

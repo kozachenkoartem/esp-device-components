@@ -44,6 +44,9 @@
 #ifndef MANAGED_DEVICE_READY
 #define MANAGED_DEVICE_READY(settings) ((void)0)
 #endif
+#ifndef MANAGED_DEVICE_PREPARE_MQTT
+#define MANAGED_DEVICE_PREPARE_MQTT(settings) ((void)0)
+#endif
 #ifndef MANAGED_DEVICE_POLL
 #define MANAGED_DEVICE_POLL(now) ((void)0)
 #endif
@@ -253,6 +256,7 @@ extern "C" void app_main()
     if (network.start({CONFIG_MANAGED_DEVICE_HOSTNAME, CONFIG_MANAGED_DEVICE_AP_SSID}) != ESP_OK) { boot_guard.fail(); return; }
     boot_guard.ready(kNetworkReady);
     static managed_example::PortalSettings portal_settings(storage, network, restart_policy, CONFIG_MANAGED_DEVICE_HOSTNAME);
+    MANAGED_DEVICE_PREPARE_MQTT(portal_settings);
     portal_settings.start();
     MANAGED_DEVICE_READY(portal_settings);
     static device_tls::StorageFaultLatch tls_latch;

@@ -102,6 +102,13 @@ private:
     std::atomic<int> latest_connection_{0};
 };
 
+// Вызов выполняется из контекста ESP-MQTT; данные события действуют только в нём.
+class EspMqttEventTap {
+public:
+    virtual ~EspMqttEventTap() = default;
+    virtual void on_mqtt_event(int32_t event_id, const esp_mqtt_event_t* event) = 0;
+};
+
 class EspMqttPort final : public MqttPort {
 public:
     struct State;
@@ -111,6 +118,8 @@ public:
     EspMqttPort(const EspMqttPort&) = delete;
     EspMqttPort& operator=(const EspMqttPort&) = delete;
 
+    // Устанавливается только до start; обработчик живёт до аппаратной перезагрузки.
+    bool set_event_tap(EspMqttEventTap* tap);
     StartResult start(const Config& config, Listener& listener) override;
     EnqueueResult enqueue(const PublishRequest& request) override;
 

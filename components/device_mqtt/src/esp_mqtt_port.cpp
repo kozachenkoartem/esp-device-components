@@ -31,13 +31,15 @@ struct EspMqttPort::State {
     esp_mqtt_client_handle_t client = nullptr;
     Listener* listener = nullptr;
     EspMqttSdk* sdk = nullptr;
+    EspMqttEventTap* tap = nullptr;
+    std::string ca_certificate;
 };
 
 namespace {
 void event_handler(void* argument, esp_event_base_t, int32_t event_id, void* event_data)
 {
     auto& state = *static_cast<EspMqttPort::State*>(argument);
-    const auto* event = static_cast<const esp_mqtt_event_handle_t>(event_data);
+    const auto* event = static_cast<const esp_mqtt_event_t*>(event_data);
     switch (event_id) {
     case MQTT_EVENT_CONNECTED: state.listener->on_connected(); break;
     case MQTT_EVENT_DISCONNECTED: state.listener->on_disconnected(); break;
@@ -49,6 +51,7 @@ void event_handler(void* argument, esp_event_base_t, int32_t event_id, void* eve
         break;
     default: break;
     }
+    if (state.tap) state.tap->on_mqtt_event(event_id, event);
 }
 }
 
@@ -61,14 +64,28 @@ EspMqttPort::~EspMqttPort()
     delete state_;
 }
 
+bool EspMqttPort::set_event_tap(EspMqttEventTap* tap)
+{
+    if (state_->client) return false;
+    state_->tap = tap;
+    return true;
+}
+
 StartResult EspMqttPort::start(const Config& config, Listener& listener)
 {
     if (state_->client) return StartResult::Rejected;
+    if (config.transport != Transport::Tcp && config.transport != Transport::Tls) return StartResult::Rejected;
+    if (config.transport == Transport::Tls &&
+        (config.ca_certificate.empty() || config.ca_certificate.find('\0') != std::string::npos)) return StartResult::Rejected;
 
     esp_mqtt_client_config_t native{};
     native.broker.address.hostname = config.host.c_str();
     native.broker.address.port = config.port;
-    native.broker.address.transport = MQTT_TRANSPORT_OVER_TCP;
+    native.broker.address.transport = config.transport == Transport::Tls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
+    if (config.transport == Transport::Tls) {
+        state_->ca_certificate = config.ca_certificate;
+        native.broker.verification.certificate = state_->ca_certificate.c_str();
+    }
     native.credentials.username = config.username.empty() ? nullptr : config.username.c_str();
     native.credentials.authentication.password = config.password.empty() ? nullptr : config.password.c_str();
     native.credentials.client_id = config.client_id.c_str();

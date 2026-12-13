@@ -22,6 +22,8 @@ public:
     esp_mqtt_client_handle_t init(const esp_mqtt_client_config_t& config) override
     {
         transport = config.broker.address.transport;
+        certificate = config.broker.verification.certificate;
+        skip_name_check = config.broker.verification.skip_cert_common_name_check;
         auto_reconnect = !config.network.disable_auto_reconnect;
         outbox_limit = config.outbox.limit;
         lwt_qos = config.session.last_will.qos;
@@ -44,6 +46,8 @@ public:
     }
 
     int transport = 0;
+    const char* certificate = nullptr;
+    bool skip_name_check = true;
     bool auto_reconnect = false;
     size_t outbox_limit = 0;
     int lwt_qos = 0;
@@ -79,6 +83,45 @@ void rejects_invalid_input_without_exposing_credentials()
     invalid_request.topic = "availability/#";
     expect(client.publish(invalid_request) == PublishResult::Invalid);
     expect(client.diagnostics().last_error == Error::None);
+}
+
+void tls_requires_a_trust_anchor()
+{
+    test::FakeMqttPort port;
+    Client client(port);
+    auto settings = config();
+    settings.transport = Transport::Tls;
+    expect(client.start(settings) == StartResult::Invalid);
+    settings.ca_certificate = std::string("invalid\0pem", 11);
+    expect(client.start(settings) == StartResult::Invalid);
+    settings.ca_certificate = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n";
+    expect(client.start(settings) == StartResult::Accepted);
+}
+
+void tls_port_owns_the_certificate_and_checks_the_hostname()
+{
+    CapturingEspMqttSdk sdk;
+    EspMqttPort port(sdk);
+    class Listener final : public MqttPort::Listener {
+    public:
+        void on_connected() override {}
+        void on_disconnected() override {}
+        void on_error(Error) override {}
+        void on_published(int) override {}
+        void on_deleted(int) override {}
+    } listener;
+    auto invalid = config();
+    invalid.transport = Transport::Tls;
+    expect(port.start(invalid, listener) == StartResult::Rejected);
+    {
+        auto settings = config();
+        settings.transport = Transport::Tls;
+        settings.ca_certificate = std::string(512, 'x');
+        expect(port.start(settings, listener) == StartResult::Accepted);
+    }
+    expect(sdk.transport == MQTT_TRANSPORT_OVER_SSL);
+    expect(sdk.certificate && std::string(sdk.certificate) == std::string(512, 'x'));
+    expect(!sdk.skip_name_check);
 }
 
 void rejects_malformed_utf8_wildcards_and_non_qos_one_messages()
@@ -121,6 +164,15 @@ void esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration
 {
     CapturingEspMqttSdk sdk;
     EspMqttPort port(sdk);
+    class Tap final : public EspMqttEventTap {
+    public:
+        void on_mqtt_event(int32_t id, const esp_mqtt_event_t* event) override
+        { last_id = id; last_message_id = event ? event->msg_id : 0; ++calls; }
+        int32_t last_id = 0;
+        int last_message_id = 0;
+        unsigned calls = 0;
+    } tap;
+    expect(port.set_event_tap(&tap));
     class Listener final : public MqttPort::Listener {
     public:
         void on_connected() override {}
@@ -137,8 +189,10 @@ void esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration
     expect(sdk.lwt_qos == 1 && sdk.lwt_retain);
     expect(sdk.lwt_topic == "availability" && sdk.lwt_payload == "offline");
     expect(sdk.registered_event == MQTT_EVENT_ANY);
+    expect(!port.set_event_tap(nullptr));
     sdk.deleted(42);
     expect(local_listener.deleted_calls == 1);
+    expect(tap.calls == 1 && tap.last_id == MQTT_EVENT_DELETED && tap.last_message_id == 42);
 }
 
 void discards_an_extracted_puback_when_callback_overflow_follows_validation()
@@ -448,6 +502,8 @@ void bounds_request_queue_and_native_outbox_rejection()
 int main()
 {
     rejects_invalid_input_without_exposing_credentials();
+    tls_requires_a_trust_anchor();
+    tls_port_owns_the_certificate_and_checks_the_hostname();
     rejects_malformed_utf8_wildcards_and_non_qos_one_messages();
     starts_once_and_forwards_tcp_outbox_and_lwt();
     esp_port_passes_the_exact_native_tcp_reconnect_lwt_and_outbox_configuration();

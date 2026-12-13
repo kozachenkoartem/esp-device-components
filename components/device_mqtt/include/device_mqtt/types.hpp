@@ -9,7 +9,7 @@ enum class Error { None, InvalidConfiguration, ClientRejected, BrokerRejected, C
 enum class StartResult { Accepted, Invalid, Rejected };
 enum class PublishResult { Accepted, Invalid, QueueFull, TrackingFull, Stopped };
 enum class Completion { Unknown, Pending, Delivered, Dropped };
-enum class Transport { Tcp };
+enum class Transport { Tcp, Tls };
 
 struct Config {
     std::string host;
@@ -24,6 +24,7 @@ struct Config {
     uint32_t inflight_timeout_seconds = 30;
     size_t outbox_capacity_bytes = 4096;
     Transport transport = Transport::Tcp;
+    std::string ca_certificate = {};
 };
 
 struct EnqueueResult {

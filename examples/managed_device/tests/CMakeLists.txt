@@ -11,3 +11,8 @@ target_include_directories(availability_test PRIVATE ../main ../../../components
 target_compile_features(availability_test PRIVATE cxx_std_17)
 target_compile_options(availability_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME availability COMMAND availability_test)
+add_executable(mqtt_start_gate_test mqtt_start_gate_test.cpp)
+target_include_directories(mqtt_start_gate_test PRIVATE ../main)
+target_compile_features(mqtt_start_gate_test PRIVATE cxx_std_17)
+target_compile_options(mqtt_start_gate_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME mqtt_start_gate COMMAND mqtt_start_gate_test)

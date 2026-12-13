@@ -6,6 +6,7 @@
 #include "device_web/restart_esp.hpp"
 #include "device_web/settings_http.hpp"
 #include "mqtt_settings.hpp"
+#include "mqtt_start_gate.hpp"
 #include "availability.hpp"
 
 #include <mutex>
@@ -18,6 +19,9 @@ public:
     PortalSettings(device_storage::KeyValueStore& storage, device_network::NetworkOwner& network,
                    device_web::RestartPolicy& restart, std::string hostname);
     void start();
+    bool set_mqtt_event_tap(device_mqtt::EspMqttEventTap* tap);
+    void set_mqtt_client_id(std::string client_id);
+    void require_mqtt_tls(std::string ca_certificate);
     void poll();
     bool publish_state(const std::string& payload);
     device_web::TimeStatus time_status() override;
@@ -28,16 +32,21 @@ public:
 
 private:
     bool save_verified(const char* key, const std::vector<uint8_t>& value);
+    void start_mqtt_if_ready();
 
     device_storage::KeyValueStore& storage_;
     device_network::NetworkOwner& network_;
     device_web::RestartPolicy& restart_;
     std::string hostname_;
+    std::string mqtt_client_id_;
     device_mqtt::EspMqttPort mqtt_port_;
     device_mqtt::EspMqttWorker mqtt_worker_;
     device_mqtt::Client mqtt_client_{mqtt_port_, mqtt_worker_};
     std::mutex mutex_;
     MqttSettings mqtt_;
+    MqttStartGate mqtt_start_gate_;
+    bool mqtt_tls_required_ = false;
+    std::string mqtt_ca_certificate_;
     std::string time_server_ = "pool.ntp.org";
     bool time_error_ = false;
     bool time_storage_error_ = false;
