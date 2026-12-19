@@ -38,6 +38,21 @@ observers and logs. `WifiStatus::intentional_reconnect` marks station recovery
 after intentional reconfiguration or lost network events and clears on IP
 acquisition. It can suppress false connection-loss events.
 
+`NetworkConfig::disable_power_save` defaults to false and preserves the SDK
+setting for existing consumers. When explicitly enabled, the owner requests
+`WIFI_PS_NONE` after each radio start. Snapshots report the queried actual mode
+or unknown and separately report a failed request; a failure does not erase
+settings or start a second owner. `NetworkDiagnostics` distinguishes raw driver
+events from accepted, lost and discarded queue events, actual connect calls and
+IP transitions. A disconnect boundary is an observed gate transition, not proof
+that the device deliberately caused the event. Reason counters and timestamps
+describe observations rather than confirmed causes.
+
+`IP_EVENT_STA_LOST_IP` can be delayed. The owner checks the current station IP,
+event sequence and queue before reconciling; an unavailable netif query remains
+unknown and is retried. A valid current address is not disconnected merely due
+to the delayed event. A pending reconciliation prevents granting a network hold.
+
 An optional observer is registered at creation and outlives the owner. It runs
 after snapshot publication and outside the mutex, including for the initial
 state. It may read the snapshot, but must not block the owner, call `poll`,

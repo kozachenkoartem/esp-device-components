@@ -30,6 +30,7 @@ std::vector<std::string> calls;
 bool station_connected = false;
 std::array<uint8_t, 6> bssid{};
 bool inject_after_queue_check = false;
+bool inject_ip_during_query = false;
 std::string fail_operation;
 namespace {
 esp_event_handler_t wifi_handler = nullptr;
@@ -40,8 +41,10 @@ std::condition_variable delay_cv;
 unsigned delay_calls = 0;
 bool delay_blocked = false;
 wifi_mode_t mode = WIFI_MODE_NULL;
+wifi_ps_type_t power_save = WIFI_PS_MIN_MODEM;
 esp_netif_t ap;
 esp_netif_t sta;
+uint32_t station_ip = 0;
 FakeQueue* event_queue = nullptr;
 }
 
@@ -88,9 +91,16 @@ void disconnected(const std::string& ssid, const std::array<uint8_t, 6>& mac)
 
 void got_ip(uint32_t address)
 {
+    station_ip = address;
     ip_event_got_ip_t event{};
     event.ip_info.ip.addr = address;
     if (ip_handler) ip_handler(handler_context, IP_EVENT, IP_EVENT_STA_GOT_IP, &event);
+}
+
+void lost_ip(bool clear)
+{
+    if (clear) station_ip=0;
+    if (ip_handler) ip_handler(handler_context,IP_EVENT,IP_EVENT_STA_LOST_IP,nullptr);
 }
 
 unsigned queued_events()
@@ -109,6 +119,12 @@ esp_netif_t* esp_netif_create_default_wifi_sta() { return &fake_network::sta; }
 esp_err_t esp_netif_dhcps_stop(esp_netif_t*) { return ESP_OK; }
 esp_err_t esp_netif_dhcps_start(esp_netif_t*) { return fake_network::fail_operation == "dhcp_start" ? ESP_FAIL : ESP_OK; }
 esp_err_t esp_netif_set_ip_info(esp_netif_t*, const esp_netif_ip_info_t*) { return ESP_OK; }
+esp_err_t esp_netif_get_ip_info(esp_netif_t*, esp_netif_ip_info_t* value) {
+    if (fake_network::fail_operation == "get_ip") return ESP_FAIL;
+    value->ip.addr = fake_network::station_ip;
+    if (fake_network::inject_ip_during_query) { fake_network::inject_ip_during_query=false;fake_network::got_ip(0x0a000002); }
+    return ESP_OK;
+}
 char* esp_ip4addr_ntoa(const esp_ip4_addr_t* address, char* output, int size)
 {
     std::snprintf(output, size, "%u.%u.%u.%u", address->addr >> 24, (address->addr >> 16) & 255,
@@ -127,8 +143,14 @@ esp_err_t esp_wifi_init(const wifi_init_config_t*) { fake_network::calls.push_ba
 esp_err_t esp_wifi_set_storage(int) { return ESP_OK; }
 esp_err_t esp_wifi_set_mode(wifi_mode_t mode) { fake_network::mode = mode; fake_network::calls.push_back("set_mode:" + std::to_string(mode)); return ESP_OK; }
 esp_err_t esp_wifi_get_mode(wifi_mode_t* mode) { *mode = fake_network::mode; return ESP_OK; }
+esp_err_t esp_wifi_set_ps(wifi_ps_type_t mode) {
+    fake_network::calls.push_back("set_ps:none");
+    if (fake_network::fail_operation == "set_ps") return ESP_FAIL;
+    fake_network::power_save = mode; return ESP_OK;
+}
+esp_err_t esp_wifi_get_ps(wifi_ps_type_t* mode) { if(fake_network::fail_operation=="get_ps")return ESP_FAIL;*mode = fake_network::power_save; return ESP_OK; }
 esp_err_t esp_wifi_start() { fake_network::calls.push_back("wifi_start"); return fake_network::fail_operation == "wifi_start" ? ESP_FAIL : ESP_OK; }
-esp_err_t esp_wifi_stop() { fake_network::calls.push_back("wifi_stop"); fake_network::station_connected = false; return ESP_OK; }
+esp_err_t esp_wifi_stop() { fake_network::calls.push_back("wifi_stop"); fake_network::station_connected = false; fake_network::power_save=WIFI_PS_MIN_MODEM; return ESP_OK; }
 esp_err_t esp_wifi_set_config(int interface, const wifi_config_t* config)
 {
     if (interface == WIFI_IF_AP && config->ap.authmode != WIFI_AUTH_WPA2_PSK) return ESP_FAIL;

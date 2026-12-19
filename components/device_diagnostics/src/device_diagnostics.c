@@ -49,7 +49,8 @@ bool device_diagnostics_encode(const device_diagnostics_snapshot_t *s, char *buf
 {
     if (!s || !buffer || !size || size > INT32_MAX || !bounded_string(s->device_id) || !bounded_string(s->device_type) ||
         !bounded_string(s->mode) || !bounded_string(s->firmware_version) || !bounded_string(s->boot_id) ||
-        !bounded_string(s->reset_reason) || (s->observed_at && !bounded_string(s->observed_at))) return false;
+        !bounded_string(s->reset_reason) || (s->observed_at && !bounded_string(s->observed_at)) ||
+        (s->wifi_power_save && !bounded_string(s->wifi_power_save))) return false;
     cJSON *root=cJSON_CreateObject();
     if (!root) return false;
     bool ok = cJSON_AddNumberToObject(root,"schema_version",1) && cJSON_AddStringToObject(root,"kind","heartbeat") &&
@@ -63,18 +64,32 @@ bool device_diagnostics_encode(const device_diagnostics_snapshot_t *s, char *buf
     cJSON *wifi=ok ? cJSON_AddObjectToObject(root,"wifi") : NULL;
     ok = wifi && cJSON_AddBoolToObject(wifi,"connected",s->wifi_connected) &&
         (s->wifi_rssi_known ? cJSON_AddNumberToObject(wifi,"rssi",s->wifi_rssi) : cJSON_AddNullToObject(wifi,"rssi")) &&
-        add_u64(wifi,"reconnects",s->wifi_reconnects) && cJSON_AddNumberToObject(wifi,"last_disconnect_reason",s->wifi_last_disconnect_reason);
+        add_u64(wifi,"reconnects",s->wifi_reconnects) && add_u64(wifi,"disconnect_events",s->wifi_disconnect_events) &&
+        add_u64(wifi,"successful_reconnections",s->wifi_successful_reconnections) &&
+        add_u64(wifi,"connect_calls",s->wifi_connect_calls) && add_u64(wifi,"queue_overflows",s->wifi_queue_overflows) &&
+        cJSON_AddNumberToObject(wifi,"last_disconnect_reason",s->wifi_last_disconnect_reason) &&
+        (s->wifi_power_save ? cJSON_AddStringToObject(wifi,"power_save",s->wifi_power_save) : cJSON_AddNullToObject(wifi,"power_save")) &&
+        cJSON_AddBoolToObject(wifi,"power_save_error",s->wifi_power_save_error);
     cJSON *mqtt=ok ? cJSON_AddObjectToObject(root,"mqtt") : NULL;
     ok = mqtt && cJSON_AddBoolToObject(mqtt,"connected",s->mqtt_connected) && add_u64(mqtt,"publish_errors",s->mqtt_errors) &&
         add_u64(mqtt,"acknowledgements",s->mqtt_acks) && add_u64(mqtt,"dropped",s->mqtt_dropped) &&
         add_u64(mqtt,"enqueued",s->mqtt_enqueued) && add_u64(mqtt,"serialization_errors",s->mqtt_serialization_errors) &&
         add_u64(mqtt,"ack_timeouts",s->mqtt_ack_timeouts) && add_u64(mqtt,"notice_overflows",s->mqtt_notice_overflows) &&
+        add_u64(mqtt,"connect_events",s->mqtt_connect_events) && add_u64(mqtt,"disconnect_events",s->mqtt_disconnect_events) &&
+        add_u64(mqtt,"mqtt_error_events",s->mqtt_error_events) && add_u64(mqtt,"start_errors",s->mqtt_start_errors) &&
+        add_u64(mqtt,"enqueue_errors",s->mqtt_enqueue_errors) && add_u64(mqtt,"outbox_full",s->mqtt_outbox_full) &&
+        add_u64(mqtt,"connection_timeouts",s->mqtt_connection_timeouts) && add_u64(mqtt,"enqueue_stalls",s->mqtt_enqueue_stalls) &&
+        add_u64(mqtt,"teardown_errors",s->mqtt_teardown_errors) &&
+        (s->mqtt_last_error_known ? cJSON_AddNumberToObject(mqtt,"last_error_type",s->mqtt_last_error_type) : cJSON_AddNullToObject(mqtt,"last_error_type")) &&
+        (s->mqtt_last_error_known ? cJSON_AddNumberToObject(mqtt,"last_error_code",s->mqtt_last_error_code) : cJSON_AddNullToObject(mqtt,"last_error_code")) &&
+        (s->mqtt_outbox_known ? cJSON_AddNumberToObject(mqtt,"outbox_bytes",s->mqtt_outbox_bytes) : cJSON_AddNullToObject(mqtt,"outbox_bytes")) &&
         add_u64(mqtt,"reconnects",s->mqtt_reconnects) && cJSON_AddNumberToObject(mqtt,"pending",s->mqtt_pending) &&
         (s->last_mqtt_enqueue_known ? add_u64(mqtt,"last_enqueue_uptime_ms",s->last_mqtt_enqueue_ms) : cJSON_AddNullToObject(mqtt,"last_enqueue_uptime_ms") != NULL) &&
         (s->last_mqtt_ack_known ? add_u64(mqtt,"last_ack_uptime_ms",s->last_mqtt_ack_ms) : cJSON_AddNullToObject(mqtt,"last_ack_uptime_ms") != NULL);
     cJSON *memory=ok ? cJSON_AddObjectToObject(root,"memory") : NULL;
     ok = memory && cJSON_AddNumberToObject(memory,"free_heap",s->free_heap) &&
-        cJSON_AddNumberToObject(memory,"minimum_free_heap",s->minimum_free_heap);
+        cJSON_AddNumberToObject(memory,"minimum_free_heap",s->minimum_free_heap) &&
+        cJSON_AddNumberToObject(memory,"largest_free_block",s->largest_free_block);
     if (ok && s->sensor) {
         char data[DEVICE_DIAGNOSTICS_SENSOR_BYTES];
         memset(data,0xff,sizeof(data));

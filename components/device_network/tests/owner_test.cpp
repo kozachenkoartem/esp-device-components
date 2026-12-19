@@ -79,6 +79,8 @@ void check_startup()
     settings.ap_password = "test-password";
     require(owner.start({"device-0001", "TestAP"}) == ESP_OK, "network starts");
     require(context.calls == 1 && owner.snapshot().status.ap_active, "initial AP status delivered");
+    require(std::find(fake_network::calls.begin(), fake_network::calls.end(), "set_ps:none") == fake_network::calls.end(),
+            "default configuration preserves SDK power save");
     const auto ap = std::find(fake_network::calls.begin(), fake_network::calls.end(), "set_ap_config");
     const auto start = std::find(fake_network::calls.begin(), fake_network::calls.end(), "wifi_start");
     require(ap != fake_network::calls.end() && start != fake_network::calls.end() && ap < start,
@@ -89,6 +91,96 @@ void check_startup()
     require(owner.start({"device-0001", "TestAP"}) != ESP_OK, "same owner cannot restart");
     static NetworkOwner second(settings);
     require(second.start({"device-0002", "Test2"}) != ESP_OK, "second owner rejected");
+}
+
+void check_power_save(bool fail)
+{
+    static Settings settings;
+    static NetworkOwner owner(settings);
+    if (fail) fake_network::fail_operation="set_ps";
+    require(owner.start({"device-0001","TestAP",4,true}) == ESP_OK, "power save failure does not block startup");
+    auto snapshot=owner.snapshot();
+    require(std::find(fake_network::calls.begin(),fake_network::calls.end(),"set_ps:none") != fake_network::calls.end(),
+            "meter opts out of power save");
+    require(snapshot.power_save_known && snapshot.power_save_error == fail, "power save status and failure visible");
+    require(snapshot.power_save == (fail ? WifiPowerSave::MinModem : WifiPowerSave::None), "actual mode reported");
+}
+
+void check_power_save_unknown()
+{
+    static Settings settings;
+    static NetworkOwner owner(settings);
+    fake_network::fail_operation="get_ps";
+    require(owner.start({"device-0001","TestAP"}) == ESP_OK && !owner.snapshot().power_save_known,
+            "failed power save query is reported as unknown");
+}
+
+void check_event_metrics()
+{
+    static Settings settings;
+    settings.wifi_result = SettingsResult::Ok;
+    static NetworkOwner owner(settings);
+    require(owner.start({"device-0001","TestAP"}) == ESP_OK, "network starts");
+    owner.poll();
+    const std::array<uint8_t,6> mac{1,2,3,4,5,6};
+    fake_network::connected("old",mac);
+    fake_network::got_ip(0x0a000002);
+    fake_network::now_us=250000;
+    owner.poll();
+    auto first=owner.snapshot().diagnostics;
+    require(first.connect_calls==1 && first.initial_connections==1 && first.reconnections==0, "initial connection counted once");
+    fake_network::got_ip(0x0a000002);
+    fake_network::now_us=500000;
+    owner.poll();
+    auto repeat=owner.snapshot().diagnostics;
+    require(repeat.initial_connections==1 && repeat.reconnections==0 && repeat.ip_updates==1 &&
+            repeat.last_connected_ms==first.last_connected_ms, "duplicate GOT_IP does not imply reconnect");
+    fake_network::disconnected("old",mac);
+    fake_network::now_us=750000;
+    owner.poll();
+    auto disconnected=owner.snapshot().diagnostics;
+    require(disconnected.raw_disconnects==1 && disconnected.processed_disconnects==1 && disconnected.last_disconnect_known,
+            "disconnect callback and owner counters are separate");
+    require(disconnected.reason_4==1 && disconnected.reason_200==0, "disconnect reason counters reflect observed event");
+    fake_network::disconnected("old",mac);fake_network::now_us=1250000;owner.poll();
+    const auto duplicate=owner.snapshot().diagnostics;
+    require(duplicate.link_losses==1 && duplicate.ignored_disconnects==1 && duplicate.disconnect_boundaries==0,
+            "ignored duplicate is not attributed as a second link loss");
+}
+
+void check_lost_ip_reconcile()
+{
+    static Settings settings;
+    settings.wifi_result = SettingsResult::Ok;
+    static NetworkOwner owner(settings);
+    require(owner.start({"device-0001","TestAP"}) == ESP_OK, "network starts");
+    owner.poll();
+    const std::array<uint8_t,6> mac{1,2,3,4,5,6};
+    fake_network::connected("old",mac);fake_network::got_ip(0x0a000002);
+    fake_network::now_us=250000;owner.poll();
+    const auto calls=std::count(fake_network::calls.begin(),fake_network::calls.end(),"wifi_connect");
+    fake_network::lost_ip(false);
+    fake_network::now_us=500000;owner.poll();
+    require(owner.snapshot().status.connected && std::count(fake_network::calls.begin(),fake_network::calls.end(),"wifi_connect")==calls,
+            "stale lost IP with valid current address does not reconnect");
+    fake_network::lost_ip(true);fake_network::got_ip(0x0a000002);
+    fake_network::now_us=700000;owner.poll();
+    require(owner.snapshot().status.connected && std::count(fake_network::calls.begin(),fake_network::calls.end(),"wifi_connect")==calls,
+            "queued new IP wins over delayed lost IP");
+    fake_network::lost_ip(true);fake_network::inject_ip_during_query=true;
+    fake_network::now_us=950000;owner.poll();
+    require(owner.snapshot().status.connected && owner.snapshot().diagnostics.lost_ip_reconcile_pending,
+            "new IP arriving during netif query defers reconciliation");
+    fake_network::now_us=1200000;owner.poll();
+    require(owner.snapshot().status.connected && !owner.snapshot().diagnostics.lost_ip_reconcile_pending,
+            "new IP is processed before deferred reconciliation");
+    fake_network::fail_operation="get_ip";fake_network::lost_ip(true);
+    fake_network::now_us=1450000;owner.poll();
+    require(owner.snapshot().diagnostics.lost_ip_reconcile_pending && owner.snapshot().status.connected,
+            "failed netif query is unknown, not forced reconnect");
+    fake_network::fail_operation.clear();fake_network::now_us=2700000;owner.poll();
+    require(!owner.snapshot().diagnostics.lost_ip_reconcile_pending && !owner.snapshot().status.connected,
+            "actual IP loss is reconciled on later successful query");
 }
 
 void check_hold_and_overflow()
@@ -114,6 +206,10 @@ void check_hold_and_overflow()
     fake_network::now_us = 250000;
     owner.poll();
     require(owner.snapshot().status.state == "failed", "event overflow is handled after release");
+    const auto diagnostics=owner.snapshot().diagnostics;
+    require(diagnostics.raw_disconnects==40 && diagnostics.raw_events==diagnostics.queued_events+diagnostics.queue_overflows &&
+            diagnostics.queued_events==diagnostics.processed_events+diagnostics.discarded_events,
+            "raw, queued, overflow and discarded event counts remain distinct");
     require(owner.begin_background_work(), "background work resumes after hold");
     require(!owner.begin_hold(), "background work excludes hold acquisition");
     owner.end_background_work();
@@ -319,12 +415,12 @@ void check_blocking_observer_snapshot()
     require(started, "owner starts after observer returns");
 }
 
-void check_ap_password_radio_restart()
+void check_ap_password_radio_restart(bool power_save = false)
 {
     static Settings settings;
     settings.wifi_result = SettingsResult::Ok;
     static NetworkOwner owner(settings);
-    require(owner.start({"device-0001", "TestAP"}) == ESP_OK, "saved network starts");
+    require(owner.start({"device-0001", "TestAP",4,power_save}) == ESP_OK, "saved network starts");
     owner.poll();
     const std::array<uint8_t, 6> mac{1, 2, 3, 4, 5, 6};
     fake_network::connected("old", mac);
@@ -347,6 +443,8 @@ void check_ap_password_radio_restart()
             "new AP password is applied through one radio restart");
     require(settings.saved.ssid == "old" && settings.saved.password == "old-password",
             "AP password update keeps saved station credentials");
+    if (power_save) require(std::count(fake_network::calls.begin(),fake_network::calls.end(),"set_ps:none")==2 &&
+                            owner.snapshot().power_save == WifiPowerSave::None, "power save setting reapplied after radio restart");
 }
 }
 
@@ -364,6 +462,12 @@ int main(int argc, char** argv)
     else if (mode == "stale_bssid") check_same_ssid_stale_disconnect();
     else if (mode == "observer") check_blocking_observer_snapshot();
     else if (mode == "ap_password") check_ap_password_radio_restart();
+    else if (mode == "power_save_restart") check_ap_password_radio_restart(true);
+    else if (mode == "power_save") check_power_save(false);
+    else if (mode == "power_save_error") check_power_save(true);
+    else if (mode == "power_save_unknown") check_power_save_unknown();
+    else if (mode == "event_metrics") check_event_metrics();
+    else if (mode == "lost_ip") check_lost_ip_reconcile();
     else if (mode == "retry_connect") check_saved_connection_driver_retry();
     else if (mode == "register_ip" || mode == "wifi_start" || mode == "dhcp_start" ||
              mode == "event_loop" || mode == "queue_create") check_partial_start_failure(mode);
