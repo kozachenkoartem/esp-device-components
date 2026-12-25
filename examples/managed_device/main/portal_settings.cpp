@@ -30,6 +30,11 @@ bool PortalSettings::set_mqtt_event_tap(device_mqtt::EspMqttEventTap* tap)
     return mqtt_port_.set_event_tap(tap);
 }
 
+bool PortalSettings::set_mqtt_diagnostic_role(device_mqtt::EspMqttPort::DiagnosticRole role)
+{
+    return mqtt_port_.set_diagnostic_role(role);
+}
+
 void PortalSettings::set_mqtt_client_id(std::string client_id)
 {
     mqtt_client_id_ = std::move(client_id);
@@ -62,6 +67,8 @@ void PortalSettings::start()
     result = storage_.get(kMqttKey, &bytes);
     if (result == device_storage::Result::Ok) mqtt_error_ = mqtt_storage_error_ = !decode_mqtt_settings(bytes, &mqtt_);
     else if (result != device_storage::Result::NotFound) mqtt_error_ = mqtt_storage_error_ = true;
+    if (mqtt_start_blocked_ || (mqtt_connection_required_ && !mqtt_.enabled) ||
+        (mqtt_identity_required_ && mqtt_.enabled && (mqtt_.username.empty() || mqtt_.password.empty()))) mqtt_error_ = true;
     if (!mqtt_error_ && mqtt_.enabled) {
         mqtt_start_gate_.arm(mqtt_tls_required_);
         start_mqtt_if_ready();
@@ -77,8 +84,10 @@ void PortalSettings::start_mqtt_if_ready()
         config.transport = device_mqtt::Transport::Tls;
         config.ca_certificate = mqtt_ca_certificate_;
     }
-    if (!mqtt_worker_.start(mqtt_client_) || mqtt_client_.start(config) != device_mqtt::StartResult::Accepted)
+    if (!mqtt_worker_.start(mqtt_client_) || mqtt_client_.start(config) != device_mqtt::StartResult::Accepted) {
+        std::lock_guard<std::mutex> guard(mutex_);
         mqtt_error_ = true;
+    }
 }
 
 void PortalSettings::poll()

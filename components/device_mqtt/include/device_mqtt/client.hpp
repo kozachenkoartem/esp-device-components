@@ -111,6 +111,7 @@ public:
 
 class EspMqttPort final : public MqttPort {
 public:
+    enum class DiagnosticRole { Generic, Weather, Screen, Shared };
     struct State;
     EspMqttPort();
     explicit EspMqttPort(EspMqttSdk& sdk);
@@ -120,6 +121,7 @@ public:
 
     // Устанавливается только до start; обработчик живёт до аппаратной перезагрузки.
     bool set_event_tap(EspMqttEventTap* tap);
+    bool set_diagnostic_role(DiagnosticRole role);
     StartResult start(const Config& config, Listener& listener) override;
     EnqueueResult enqueue(const PublishRequest& request) override;
 

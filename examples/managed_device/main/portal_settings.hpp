@@ -20,6 +20,11 @@ public:
                    device_web::RestartPolicy& restart, std::string hostname);
     void start();
     bool set_mqtt_event_tap(device_mqtt::EspMqttEventTap* tap);
+    bool set_mqtt_diagnostic_role(device_mqtt::EspMqttPort::DiagnosticRole role);
+    device_mqtt::Client& mqtt_client() { return mqtt_client_; }
+    void block_mqtt_start() { mqtt_start_blocked_ = true; }
+    void require_mqtt_connection() { mqtt_connection_required_ = true; }
+    void require_mqtt_identity() { mqtt_identity_required_ = true; }
     void set_mqtt_client_id(std::string client_id);
     void require_mqtt_tls(std::string ca_certificate);
     void poll();
@@ -46,6 +51,9 @@ private:
     MqttSettings mqtt_;
     MqttStartGate mqtt_start_gate_;
     bool mqtt_tls_required_ = false;
+    bool mqtt_start_blocked_ = false;
+    bool mqtt_connection_required_ = false;
+    bool mqtt_identity_required_ = false;
     std::string mqtt_ca_certificate_;
     std::string time_server_ = "pool.ntp.org";
     bool time_error_ = false;

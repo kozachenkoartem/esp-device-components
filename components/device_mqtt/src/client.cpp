@@ -82,7 +82,6 @@ void Client::poll(uint64_t now_ms) { run(now_ms); }
 
 void Client::run(uint64_t now_ms)
 {
-    Config config;
     bool start = false;
     std::array<Notice, 16> notices{};
     size_t notice_count = 0;
@@ -91,7 +90,6 @@ void Client::run(uint64_t now_ms)
         std::lock_guard<std::mutex> lock(mutex_);
         start = start_pending_;
         start_pending_ = false;
-        config = config_;
         notice_count = notice_count_;
         std::copy_n(notices_.begin(), notice_count, notices.begin());
         notice_count_ = 0;
@@ -100,7 +98,8 @@ void Client::run(uint64_t now_ms)
     worker_->after_notice_extraction();
 
     if (start) {
-        const auto result = port_.start(config, *this);
+        // После принятого start конфигурация неизменна до уничтожения клиента.
+        const auto result = port_.start(config_, *this);
         std::lock_guard<std::mutex> lock(mutex_);
         started_ = result == StartResult::Accepted;
         if (!started_) { diagnostics_.last_error = Error::ClientRejected; notice_count_ = 0; latest_connection_ = 0; }

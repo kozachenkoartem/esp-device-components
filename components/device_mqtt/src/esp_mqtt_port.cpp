@@ -3,6 +3,8 @@
 #include "esp_err.h"
 #include "mqtt_client.h"
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,6 +35,7 @@ struct EspMqttPort::State {
     EspMqttSdk* sdk = nullptr;
     EspMqttEventTap* tap = nullptr;
     std::string ca_certificate;
+    EspMqttPort::DiagnosticRole role = EspMqttPort::DiagnosticRole::Generic;
 };
 
 namespace {
@@ -46,7 +49,28 @@ void event_handler(void* argument, esp_event_base_t, int32_t event_id, void* eve
     case MQTT_EVENT_PUBLISHED: state.listener->on_published(event->msg_id); break;
     case MQTT_EVENT_DELETED: state.listener->on_deleted(event->msg_id); break;
     case MQTT_EVENT_ERROR:
-        state.listener->on_error(event->error_handle && event->error_handle->connect_return_code ? Error::BrokerRejected
+#ifdef ESP_PLATFORM
+        if (event && event->error_handle) {
+            const auto& error = *event->error_handle;
+            const char* role = state.role == EspMqttPort::DiagnosticRole::Weather ? "weather" :
+                               state.role == EspMqttPort::DiagnosticRole::Screen ? "screen" :
+                               state.role == EspMqttPort::DiagnosticRole::Shared ? "shared" : "generic";
+            if (error.error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+                ESP_LOGW("mqtt_diag", "role=%s type=%d tls=%d stack=%d cert_flags=0x%x errno=%d heap=%u min=%u largest=%u",
+                         role, static_cast<int>(error.error_type), static_cast<int>(error.esp_tls_last_esp_err),
+                         error.esp_tls_stack_err, static_cast<unsigned>(error.esp_tls_cert_verify_flags),
+                         error.esp_transport_sock_errno, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+            } else {
+                ESP_LOGW("mqtt_diag", "role=%s type=%d heap=%u min=%u largest=%u", role,
+                         static_cast<int>(error.error_type), static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+            }
+        }
+#endif
+        state.listener->on_error(event && event->error_handle && event->error_handle->connect_return_code ? Error::BrokerRejected
                                                                                                    : Error::ConnectionLost);
         break;
     default: break;
@@ -68,6 +92,13 @@ bool EspMqttPort::set_event_tap(EspMqttEventTap* tap)
 {
     if (state_->client) return false;
     state_->tap = tap;
+    return true;
+}
+
+bool EspMqttPort::set_diagnostic_role(DiagnosticRole role)
+{
+    if (state_->client) return false;
+    state_->role = role;
     return true;
 }
 
